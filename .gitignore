@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Secrets
+*.key
+*.pem
+secrets/
+config.local.*
+
+# Clinical dataset - NEVER UPLOAD
+data/
+datasets/
+*.csv
+*.zip
+
+# Databases and generated artifacts
+*.duckdb
+*.db
+*.sqlite
+outputs/
+reports/generated/
+
+# Testing and tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE and OS
+.DS_Store
+.idea/
+.vscode/
