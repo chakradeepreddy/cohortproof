@@ -96,3 +96,31 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - Verified operator sensitivity (`>` vs `>=` gives `70`/`68`/`72`; dropping `DISTINCT` gives `658`).
 - Inspected `outputs/research_report.json`: zero `PT_` pseudonymous IDs, zero PII, `< 10` same-day-only diagnostic suppressed, observational disclaimer included.
 
+---
+
+## Phase 5 — Privacy-Preserving Aggregate Query API (2026-12-28)
+
+### What AI Was Used For
+- Designing and implementing `clintrace/api.py` (FastAPI app factory with read-only per-request DuckDB access, universal `< 10` suppression, unit-safety grouping, and safe error handlers).
+- Adding the `serve` subcommand to `clintrace/cli.py` and updating `requirements.txt` / `pyproject.toml`.
+- Writing `tests/test_api.py` using FastAPI `TestClient`.
+
+### Mistakes Caught / Corrections Made
+- **Avoided exposing raw `min`/`max` on lab summaries:** Although the initial Phase 0 architecture draft mentioned `min`/`max`, Phase 5 intentionally omits raw `min`/`max` in favor of `p25`/`median`/`p75`/`mean` to prevent extreme-value disclosure on small cohorts (aligned with `PRIVACY_DESIGN.md`).
+- **Minor dependency warning noted:** `fastapi 0.169.0` emits a `StarletteDeprecationWarning` recommending `httpx2` with `TestClient`; all 21 tests pass cleanly.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: 21/21 passed (`11.56s`).
+- Verified live JSON payloads for `/health`, `/aggregate/diagnoses?code=44054006`, `/aggregate/medications?code=1373463` (HTTP `403`), `/aggregate/labs?code=4548-4`, and `/aggregate/labs?code=10834-0` (separate `g/L` and `g/dL` with safety warning).
+
+### Phase 5 Privacy Audit Corrections (2026-12-28)
+1. **Caught suppressed-group metadata leakage:** Returning in-place `{"suppressed": true}` rows and `suppressed_groups` counts still exposed the existence, codes, names, units, and count of rare groups. Fixed with SQL `HAVING COUNT(DISTINCT patient_pseudo_id) >= ?` and removed all suppression-hint fields from breakdown payloads.
+2. **Caught mutable `min_cohort_size >= 1`:** Fixed `create_app()` to enforce `min_cohort_size >= MIN_COHORT_SIZE` (10).
+3. **Caught `{"suppressed": true}` hint on small research intermediates:** Added `_sanitize_research_report()` in `clintrace/api.py` (without modifying `clintrace/research.py`) to omit counts `< min_cohort_size` and parent funnel counts yielding small `[1..9]` residuals.
+4. **Test-assertion precision caught during re-run:** First test run caught `"g/dL"` appearing both in static warning text and as a substring of `"mg/dL"` (`LabTen`). Made static warnings unit-agnostic and updated the test to assert exact JSON token `'"g/dL"'` and explicit `(code, normalized_unit)` absence.
+- Verified `.venv/bin/pytest -v`: **22 passed, 1 warning in 13.55s**.
+
+### Phase 5 Final Research Endpoint Privacy Correction (2026-12-28)
+- Simplified `/research/metformin-hba1c` so it suppresses **all** final counts `< min_cohort_size` (including `0`) and exposes only the 8 approved public fields (no intermediate diagnostic counts, no `primary_sql_count`, no `independent_verification_count`), leaving Phase 4 code and internal report untouched.
+- Added honest limitation note that single-query `< 10` suppression does not fully prevent overlapping-query / differencing attacks.
+

@@ -237,5 +237,57 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - `.venv/bin/python -m clintrace.cli research --db-path outputs/clintrace_clean.duckdb --report-path outputs/research_report.json`: **PASSED** (`66`, `agreed=True`).
 
 ### Status
-- Phase 4 complete. No commits or pushes made. Waiting for user review before Phase 5 (Query API).
+- Phase 4 complete. Approved & committed; proceeded to Phase 5.
+
+---
+
+## Phase 5 — Privacy-Preserving Aggregate Query API (2026-12-28)
+
+### Actions Taken
+- Installed `fastapi 0.169.0`, `uvicorn 0.58.0`, and `httpx 0.29.0` inside `.venv` and updated `requirements.txt` and `pyproject.toml`.
+- Created `clintrace/api.py` with application factory `create_app(db_path, min_cohort_size)`:
+  - Validates clean DuckDB existence and required schema at startup (refuses `clintrace_staging.duckdb`).
+  - Opens `outputs/clintrace_clean.duckdb` strictly `read_only=True` per request (thread-safe).
+  - Implements `/health`, `/privacy/policy`, `/research/metformin-hba1c`, `/aggregate/diagnoses`, `/aggregate/medications`, and `/aggregate/labs`.
+  - Consistently enforces `MIN_COHORT_SIZE = 10` (targeted `< 10` queries return HTTP `403` `COHORT_SUPPRESSED`; breakdown groups `< 10` suppressed in-place).
+  - Keeps incompatible units/definitions separated (`10834-0` Globulin, `33914-3` eGFR) with `unit_safety_warning` metadata.
+  - Reports robust lab summaries (`p25`, `median`, `p75`, `mean`) and intentionally omits raw `min`/`max` to avoid exposing extreme individual readings.
+  - Uses parameterized SQL exclusively and safe exception handlers (`422`/`500`) that never expose stack traces, raw SQL, or filesystem paths.
+- Added `serve` subcommand to `clintrace/cli.py`.
+- Created `tests/test_api.py` covering startup rejection, synthetic `9` vs `10` boundary suppression, rare-drug HTTP `403` suppression (`canagliflozin` `1373463`), Globulin/eGFR unit separation, SQL-injection attempts, parameter validation, dynamic research endpoint, zero `PT_` leakage, and clean-DB byte-for-byte immutability.
+
+### Files Created
+- `clintrace/api.py`
+- `tests/test_api.py`
+
+### Files Modified
+- `requirements.txt`
+- `pyproject.toml`
+- `clintrace/cli.py`
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/ARCHITECTURE.md`
+- `docs/PRIVACY_DESIGN.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **21 passed, 1 warning in 11.56s** (0 failed; warning is `StarletteDeprecationWarning` noting `httpx2`).
+
+### Status
+- Phase 5 privacy audit corrections complete. No commits or pushes made. Waiting for user review before Phase 6 (Adversarial Testing).
+
+### Phase 5 Privacy Audit Corrections (2026-12-28)
+- **Removed suppressed-group metadata leakage:** Updated `/aggregate/diagnoses`, `/aggregate/medications`, and `/aggregate/labs` in `clintrace/api.py` to filter with `HAVING COUNT(DISTINCT patient_pseudo_id) >= ?` in SQL so groups below threshold are completely omitted (zero codes, descriptions, generic names, units, quality flags, `suppressed` flags, or `suppressed_groups` counts leaked). Generic HTTP `403` `COHORT_SUPPRESSED` retained for targeted queries below threshold (without echoing group details or counts).
+- **Enforced immutable minimum threshold:** Changed `create_app()` to reject any `min_cohort_size < MIN_COHORT_SIZE` (10) while permitting `>= 10`.
+- **Sanitized `/research/metformin-hba1c` inside `clintrace/api.py`:** Added `_sanitize_research_report()` to completely omit intermediate diagnostic counts `< min_cohort_size` (no `{"suppressed": true}` hint) and omit parent funnel counts when subtracting a nested child count yields a residual in `[1, min_cohort_size - 1]`. Did not modify `clintrace/research.py`.
+- **Cleaned generic unit-safety warnings:** Removed specific unit string examples (`g/dL`, `g/L`, `eGFR 33914-3`) from static `UNIT_SAFETY_WARNINGS`.
+- **Expanded adversarial tests in `tests/test_api.py`:** Verified suppressed group metadata absence across diagnoses, medications, and labs; lab boundaries of exactly `9` (`403` / omitted) and `10` (`200` / disclosed); threshold `< 10` rejection (`1`, `5`, `9`) and acceptance (`10`, `15`); omitted small research intermediates & differencing residuals; zero `PT_` and sample direct identifiers (patient IDs, SSNs, addresses, full names) across all API response bodies; clean-DB immutability.
+- **Tests executed:** `.venv/bin/pytest -v` -> **22 passed, 1 warning in 13.55s**.
+
+### Phase 5 Final Research Endpoint Privacy Correction (2026-12-28)
+- Updated `clintrace/api.py` `/research/metformin-hba1c` to suppress EVERY final count `< min_cohort_size`, **including `0`**, with HTTP `403` `COHORT_SUPPRESSED`.
+- Simplified `_sanitize_research_report()` to return only the 8 public fields: `research_question`, `clinical_codes`, `qualifying_patient_count`, `verification_agreed`, `verification_method`, `observational_disclaimer`, `pipeline_version`, and `min_cohort_size`. Removed `intermediate_diagnostics`, `primary_sql_count`, and `independent_verification_count` from the public API response (while keeping full internal diagnostics intact in Phase 4 `outputs/research_report.json`; Phase 1–4 code untouched).
+- Updated `tests/test_api.py` to test final research count `0` (`403`), `9` (`403`), `10` (`200`, exact 8 keys), and real dataset `66` (`200`, exact 8 keys, `verification_agreed=True`, zero `PT_` or direct IDs).
+- Documented honestly that single-query `< 10` suppression does **not** protect completely against arbitrary overlapping queries or all differencing attacks.
 

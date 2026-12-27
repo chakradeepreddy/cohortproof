@@ -112,6 +112,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RESEARCH_REPORT_PATH,
         help="Output path for the PII-free JSON research report.",
     )
+
+    serve_cmd = subparsers.add_parser(
+        "serve",
+        help="Phase 5: Start the privacy-preserving aggregate-only FastAPI server.",
+    )
+    serve_cmd.add_argument(
+        "--db-path",
+        type=Path,
+        default=DEFAULT_CLEAN_DB_PATH,
+        help="Path to the minimized pseudonymized clean DuckDB database.",
+    )
+    serve_cmd.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Host interface to bind.",
+    )
+    serve_cmd.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port to bind.",
+    )
     return parser
 
 
@@ -223,6 +246,20 @@ def main(argv: list[str] | None = None) -> int:
             f"agreed={report.verification_agreed}"
         )
         print(f"Report written to: {args.report_path}")
+        return 0
+
+    if args.command == "serve":
+        import uvicorn
+
+        from clintrace.api import create_app
+
+        try:
+            app = create_app(db_path=args.db_path)
+        except Exception as exc:
+            print(f"[ERROR] Cannot start API server: {exc}", file=sys.stderr)
+            return 1
+
+        uvicorn.run(app, host=args.host, port=args.port)
         return 0
 
     return 1

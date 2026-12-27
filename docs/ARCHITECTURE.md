@@ -49,14 +49,16 @@
 - **Independent verifier:** Pure-Python evaluator over minimal single-table SELECT extracts (no shared SQL CTEs). Raises error and exits non-zero if counts disagree.
 - **Output:** PII-free `outputs/research_report.json` with observational non-causal disclaimer and `< 10` suppression on diagnostic sub-counts.
 
-## Planned Aggregate API Endpoints (Phase 5)
+## Aggregate Query API Endpoints (Implemented in Phase 5)
 
-- `GET /health` — Service and database status.
-- `GET /research/metformin-hba1c` — Exact research answer and safe aggregate cohort funnel counts (with `< 10` suppression).
-- `GET /aggregate/diagnoses` — Aggregate patient counts by diagnosis SNOMED code/name (optional filter), suppressed if `< 10`.
-- `GET /aggregate/medications` — Aggregate patient counts by generic drug name / RxNorm code, suppressed if `< 10`.
-- `GET /aggregate/labs` — Aggregate patient counts and summary stats (`min`, `max`, `mean`, `median`, `count`) by LOINC code/unit and optional numeric threshold, suppressed if `< 10`.
-- `GET /provenance` — Latest Data Provenance & Quality Ledger JSON.
-
-*(Detailed SQL schemas and finalized endpoint contracts will be updated in Phases 1–5.)*
+- **Module:** `clintrace/api.py` (`python -m clintrace.cli serve --db-path outputs/clintrace_clean.duckdb --host 127.0.0.1 --port 8000`)
+- **Database mode:** Opens `outputs/clintrace_clean.duckdb` strictly `read_only=True` per request; validates clean schema at startup (rejects staging DBs).
+- **Implemented endpoints:**
+  - `GET /health` — Service status, DB read-only mode, `is_anonymized: false`, `min_cohort_size: 10`.
+  - `GET /privacy/policy` — Pseudonymization vs anonymization note, omitted sensitive fields, cumulative-query/differencing risk summary.
+  - `GET /research/metformin-hba1c` — Executes `run_research_query()` dynamically against clean DB (no hardcoding); suppresses **every** final result `< min_cohort_size` (including `0`) with HTTP `403`; returns only the 8 public summary/verification fields (no `intermediate_diagnostics`, `primary_sql_count`, or `independent_verification_count`).
+  - `GET /aggregate/diagnoses` — Aggregate diagnosis counts (`code`, `search`, `limit`); HTTP `403` `COHORT_SUPPRESSED` for targeted `< 10`; SQL `HAVING` omits `< 10` groups (zero metadata or `suppressed_groups` count leaked).
+  - `GET /aggregate/medications` — Aggregate medication counts (`code`, `generic_name`, `search`, `limit`); HTTP `403` for targeted `< 10`; SQL `HAVING` omits `< 10` groups.
+  - `GET /aggregate/labs` — Unit-safe lab summaries (`code`, `unit`, `gt`, `lt`, `limit`) returning `p25`/`median`/`p75`/`mean` (raw `min`/`max` omitted); SQL `HAVING` omits `< 10` groups; unit separation & generic warnings for `AMBIGUOUS_UNIT_LABEL` and `DISTINCT_CLINICAL_DEFINITION`.
+- *(Planned for Phase 7: `GET /provenance`.)*
 

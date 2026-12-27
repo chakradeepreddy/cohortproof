@@ -43,8 +43,14 @@
 ## 4. Minimum Cohort Suppression
 
 - Constant: `MIN_COHORT_SIZE = 10` (consistent across every API endpoint and dashboard table).
-- Any cell / group / query whose distinct patient count satisfies `0 < count < 10` is **suppressed** (returns safe HTTP/JSON payload stating `suppressed: true`, `reason: "Cohort size below minimum threshold of 10"`, omitting exact count and summary stats derived from that cohort such as min/max/mean!).
-- Note: `count == 0` is safe to report only when explicitly careful; verify whether `0` should be returned as suppressed or safe-zero (let's confirm policy — returning `suppressed: true` for `< 10` including small positive counts and considering `0` carefully).
+- **Implemented API enforcement (Phase 5, post-audit):**
+  - `create_app()` strictly enforces `min_cohort_size >= MIN_COHORT_SIZE` (10); values `< 10` raise `ValueError`.
+  - Targeted/filtered queries matching `0 < distinct_patients < min_cohort_size` return a generic **HTTP `403` (`COHORT_SUPPRESSED`)** with zero counts, zero group metadata, and no `suppressed` hint flags.
+  - Breakdown/list endpoints (`/aggregate/diagnoses`, `/aggregate/medications`, `/aggregate/labs`) filter strictly in SQL via `HAVING COUNT(DISTINCT patient_pseudo_id) >= ?`, completely omitting small groups and removing `suppressed_groups` counts and `suppressed` labels so neither the identity nor count of rare groups leaks.
+  - `/research/metformin-hba1c` suppresses **every** final count `< min_cohort_size` (including `0`) with HTTP `403` `COHORT_SUPPRESSED`, and returns only the final count plus verification metadata (omitting `intermediate_diagnostics`, `primary_sql_count`, and `independent_verification_count`). Full internal diagnostics remain preserved only inside the restricted Phase 4 `outputs/research_report.json`.
+  - Lab endpoints omit raw `min`/`max` and report robust percentiles (`p25`, `median`, `p75`) plus `mean` only for eligible cohorts (`>= min_cohort_size`).
+  - Unfiltered breakdown endpoints return only disclosed `>= min_cohort_size` groups (targeted queries matching `0` rows on `/aggregate/*` return empty lists without implying a hidden individual).
+  - **Honest limitation:** Single-query `< 10` suppression reduces direct small-cell disclosure but does **not** provide full protection against arbitrary overlapping queries, threshold sweeps, or all differencing attacks. Those require stateful query auditing/budgeting, complementary suppression, coarse binning, or formal differential privacy.
 
 ## 5. Cumulative-Query & Differencing Disclosure Risks
 

@@ -35,7 +35,7 @@ Clean Analytical DuckDB Store (no direct identifiers)
 | Phase 2 | Normalization | Completed (awaiting review) | Date, generic drug, lab unit, missing-value, duplicate, and invalid-record rules implemented with affected-row counts. |
 | Phase 3 | Privacy Engine | Completed (awaiting review) | Local secret key HMAC pseudonymization; all direct IDs/names/addresses/ENCOUNTER/PAYER/BIRTHDATE/free-text removed; derived `age_at_first_metformin`; leak checks pass. |
 | Phase 4 | Research Query Engine | Completed (awaiting review) | Exact 5-CTE Metformin/T2D/HbA1c SQL query on clean DuckDB (`66` patients); independent pure-Python verification agrees; 22 edge-case tests pass. |
-| Phase 5 | Query API | Pending | FastAPI aggregate endpoints (diagnosis, drug, lab); consistent `< 10` suppression; safe error responses; no patient-level data. |
+| Phase 5 | Query API | Completed (awaiting review) | FastAPI aggregate endpoints (`/health`, `/privacy/policy`, `/research/metformin-hba1c`, `/aggregate/diagnoses`, `/aggregate/medications`, `/aggregate/labs`) with `< 10` suppression & unit safety. |
 | Phase 6 | Adversarial Testing | Pending | 3+ bad-input tests (bad unit, impossible date, unknown patient) + small-cohort suppression test; documented expected vs actual. |
 | Phase 7 | Differentiation | Pending | Data Provenance & Quality Ledger (JSON + summary) and optional Date-Shift Invariance bonus with automated test. |
 | Phase 8 | Dashboard | Pending | Streamlit + Plotly dashboard readable in < 2 minutes showing research answer, quality ledger, privacy & bad-input results, bonus. |
