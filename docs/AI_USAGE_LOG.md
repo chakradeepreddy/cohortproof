@@ -41,3 +41,21 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - CLI run on `coherent-clinical-data-csv/`: `1,891,032` read = `1,889,783` accepted + `1,249` rejected, matching Phase 0 findings exactly.
 - Inspected `outputs/ingestion_report.json` to confirm no raw PII, patient IDs, or usernames appear in report output.
 
+---
+
+## Phase 2 — Normalization Engine (2026-12-28)
+
+### What AI Was Used For
+- Inspecting all 164 unique medication `(CODE, DESCRIPTION)` pairs and all 176 observation `(CODE, DESCRIPTION, UNITS, TYPE)` pairs in `stg_*`.
+- Designing and implementing `clintrace/normalization.py`, `normalize` CLI subcommand in `clintrace/cli.py`, and `tests/test_normalization.py`.
+- Auditing all 161 normalized generic medication outputs for stray dosage tokens or split mappings.
+
+### Mistakes Caught / Corrections Made
+1. **`TRY_STRPTIME` accepted non-padded date `'2020-5-1'`:** Pre-implementation testing showed DuckDB parsed `'2020-5-1'` as `2020-05-01`. Added strict `ISO_DATE_OR_TS_REGEX` guard so only strict `YYYY-MM-DD` (with optional ISO timestamp) is accepted.
+2. **Avoided guessing generic names for 16 brand-only packs/devices:** Left `Estrostep Fe`, `NuvaRing`, `Yaz`, `Mirena`, `Verzenio`, etc. unmapped (`AMBIGUOUS_BRAND_ONLY`, `generic_name = NULL`) rather than relying on memory without an authoritative RxNorm lookup table.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: 9/9 passed (`9.12s`).
+- CLI run on `outputs/clintrace_staging.duckdb`: `1,889,783` in = `1,889,783` out + `0` rejected in `2.64s`.
+- Verified `0` negative medication durations, `28,065` metformin `860975` rows mapped cleanly, `0` Globulin/eGFR rows flagged for combined-unit aggregation, and `outputs/normalization_report.json` free of PII/IDs.
+

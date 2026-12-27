@@ -6,8 +6,11 @@ import argparse
 import sys
 from pathlib import Path
 
-from clintrace.config import DEFAULT_INGESTION_REPORT_PATH, DEFAULT_STAGING_DB_PATH
+from clintrace.config import DEFAULT_INGESTION_REPORT_PATH, DEFAULT_OUTPUT_DIR, DEFAULT_STAGING_DB_PATH
 from clintrace.ingestion import SchemaValidationError, run_ingestion
+from clintrace.normalization import run_normalization
+
+DEFAULT_NORMALIZATION_REPORT_PATH = DEFAULT_OUTPUT_DIR / "normalization_report.json"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,6 +41,23 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_INGESTION_REPORT_PATH,
         help="Output path for the JSON ingestion statistics report.",
+    )
+
+    norm_cmd = subparsers.add_parser(
+        "normalize",
+        help="Phase 2: Normalize staged VARCHAR tables into clean norm_* tables.",
+    )
+    norm_cmd.add_argument(
+        "--db-path",
+        type=Path,
+        default=DEFAULT_STAGING_DB_PATH,
+        help="Path to the DuckDB database containing Phase 1 stg_* tables.",
+    )
+    norm_cmd.add_argument(
+        "--report-path",
+        type=Path,
+        default=DEFAULT_NORMALIZATION_REPORT_PATH,
+        help="Output path for the JSON normalization audit report.",
     )
     return parser
 
@@ -74,6 +94,31 @@ def main(argv: list[str] | None = None) -> int:
                 f"malformed={tbl.malformed_rows:,}, "
                 f"unknown_patient={tbl.unknown_patient_rows:,}, "
                 f"anomalies={sum(tbl.anomaly_counts.values()):,}"
+            )
+        print(f"Report written to: {args.report_path}")
+        return 0
+
+    if args.command == "normalize":
+        try:
+            report = run_normalization(
+                db_path=args.db_path,
+                report_path=args.report_path,
+            )
+        except Exception as exc:
+            print(f"[ERROR] Normalization failed: {exc}", file=sys.stderr)
+            return 1
+
+        print(f"Normalization status: {report.status} ({report.duration_seconds:.2f}s)")
+        print(
+            f"Totals: in={report.total_rows_in:,} | "
+            f"out={report.total_rows_out:,} | "
+            f"rejected={report.total_rows_rejected:,}"
+        )
+        for tbl in report.tables:
+            print(
+                f"  - {tbl.table_name:12s}: in={tbl.rows_in:,}, "
+                f"out={tbl.rows_out:,}, rejected={tbl.rows_rejected:,}, "
+                f"transforms={sum(tbl.transformation_counts.values()):,}"
             )
         print(f"Report written to: {args.report_path}")
         return 0

@@ -96,5 +96,57 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - `.venv/bin/python -m clintrace.cli ingest --input-dir coherent-clinical-data-csv --db-path outputs/clintrace_staging.duckdb --report-path outputs/ingestion_report.json`: **SUCCESS in 4.94s** (`read=1,891,032`, `accepted=1,889,783`, `rejected=1,249`, `all_conservation_checks_passed=true`, DB size `80M`).
 
 ### Status
-- Phase 1 complete. Waiting for user review before starting Phase 2 (Normalization).
+- Phase 1 complete. Approved; proceeded to Phase 2.
+
+---
+
+## Phase 2 — Normalization Engine (2026-12-28)
+
+### Actions Taken
+- Inspected all **164** unique `(CODE, DESCRIPTION)` medication pairs and all **176** unique `(CODE, DESCRIPTION, UNITS, TYPE)` observation combinations directly from `stg_medications` and `stg_observations`.
+- Verified DuckDB `TRY_STRPTIME(..., '%Y-%m-%d')::DATE` edge cases (discovered it accepts non-padded `'2020-5-1'` unless guarded by a strict ISO-8601 regex).
+- Verified `HbA1c` (`4548-4`) `DOUBLE` vs `DECIMAL(10,4)` comparison gives identical counts (`> 5.7`: 14,212; `== 5.7`: 168; `< 5.7`: 16,853; total after Phase 1 exact dedup = 31,233).
+- Created `clintrace/normalization.py` reading `stg_*` without modifying them and materializing `norm_patients`, `norm_conditions`, `norm_medications`, `norm_observations`, `normalization_rejections`, `normalization_transformations`, `normalization_audit`, and `normalization_summary`.
+- Added `normalize` subcommand to `clintrace/cli.py`.
+- Created `tests/test_normalization.py` testing all 6 date cases (date-only, UTC timestamp, `18:29:59Z`, `18:30:00Z`, impossible calendar date, blank date + leap year), medication normalization & `STOP < START` preservation, lab unit rules (Globulin, eGFR, ALP/ALT/AST, Free T4, HbA1c), literal `"null"` handling, staging immutability, PII-free logs, and real 1.89M-row dataset normalization.
+- Executed `normalize` CLI on `outputs/clintrace_staging.duckdb` and audited every distinct `(mapping_method, code, generic_name)` output across all 161 RxNorm codes.
+
+### Files Created
+- `clintrace/normalization.py`
+- `tests/test_normalization.py`
+
+### Files Modified
+- `clintrace/cli.py`
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/DATA_QUALITY_RULES.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Key Decisions & Findings
+- Strict ISO-8601 regex + `TRY_STRPTIME(SUBSTR(col, 1, 10), '%Y-%m-%d')::DATE` ensures literal calendar dates with zero timezone conversion (critical for IST `UTC+05:30` boundary timestamps `>= 18:30:00Z`).
+- `medications`: 98,083 rows mapped via `EXACT_CODE_MAP` (incl. all 28,065 metformin `860975` rows, 5 bracketed brands, 3 case-variant codes, and 1 typo code `834357`), 271,696 rows via `RULE_CLEANED`, and 1,431 rows (16 brand-only packs/devices) honestly flagged `AMBIGUOUS_BRAND_ONLY` with `generic_name = NULL`.
+- All 70 `STOP < START` medication rows kept valid `start_date`, set `stop_date = NULL` and `duration_days = NULL` (`stop_date_invalidated = TRUE`), and logged in `normalization_transformations` (`0` negative durations remain).
+- `observations`: 12,783 Globulin (`10834-0`) rows flagged `AMBIGUOUS_UNIT_LABEL` (`include_in_combined_unit_agg = FALSE`, no 10× conversion); 31,804 eGFR (`33914-3`) rows flagged `DISTINCT_CLINICAL_DEFINITION` (`include_in_combined_unit_agg = FALSE`); 39 synonymous unit rows normalized (`30` `[iU]/L` -> `U/L` + `9` `ng/dl` -> `ng/dL`, factor `1.0`); 1,539 literal `"null"` units coerced to SQL `NULL`; 31,233 HbA1c (`4548-4`) rows validated as numeric `%` with no rounding.
+- Semantic duplicate flags preserved: 93 medication variants, 22 observation variants.
+
+### Problems Encountered & Fixes Applied
+- `TRY_STRPTIME('2020-5-1', '%Y-%m-%d')` accepted non-zero-padded input during pre-implementation testing -> added strict `ISO_DATE_OR_TS_REGEX` guard before parsing.
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **9 passed in 9.12s** (0 failed).
+- `.venv/bin/python -m clintrace.cli normalize --db-path outputs/clintrace_staging.duckdb --report-path outputs/normalization_report.json`: **SUCCESS in 2.64s** (`in=1,889,783`, `out=1,889,783`, `rejected=0`, `all_conservation_checks_passed=true`).
+
+### Status
+- Phase 2 complete. Focused verification audit completed (no defects found, no implementation files modified). Waiting for approval before Git checkpoint and Phase 3 (Privacy Engine).
+
+### Phase 2 Focused Verification Audit (2026-12-28)
+- Verified all 14 `EXACT_RXNORM_GENERIC_MAP` entries against `stg_medications.DESCRIPTION` (including `834357` `'3 ML Amiodarone hydrocholoride 50 MG/ML Prefilled Syringe'` -> `'amiodarone'`), noted minor non-clinical-risk `RULE_CLEANED` nuances (`heparin sodium porcine`, `nitrofurantoin macrocrystals`, `vitamin b 12`), confirmed all `1,431` brand-only rows preserved (`generic_name = NULL`), and verified metformin `860975` = `28,065` rows / `215` distinct patients.
+- Verified `0` literal `YYYY-MM-DD` mismatches across all 7 date columns (including `>= 18:30:00Z` UTC timestamps: `86,443` med `START`, `83,750` med `STOP`, `344,612` obs `DATE`), with `70` `medications.STOP` values invalidated and raw `stg_*` untouched.
+- Verified Globulin `10834-0` (`12,783` rows, `0` value changes), eGFR `33914-3` (`31,804` rows, both definitions preserved, `0` value changes), `39` synonymous-unit normalizations (`1742-6`: 10, `1920-8`: 10, `6768-6`: 10, `3024-7`: 9; `0` value changes), and HbA1c `4548-4` (`31,233` rows, `100%` `%`, `0` float/string differences).
+- Verified minor observation detail for transparency: `norm_observations.unit_original` also coerces the `1,539` literal `"null"` strings to SQL `NULL` (via `_nullable_text_sql`), while `stg_observations.UNITS` preserves all `1,539` literal `"null"` strings intact.
+- Verified row conservation across all 4 tables (`stg == norm + 0 rejected`), explained why `0` normalization rejections occurred (Phase 1 already removed the `1,249` exact duplicates; remaining real-dataset anomalies were handled non-destructively via field nulling or flags).
+- Confirmed `norm_*` tables are restricted pre-privacy data containing PII and `birth_date`, and neither JSON report claims anonymization or researcher safety.
+- Re-ran `.venv/bin/pytest -v`: **9 passed in 8.89s**.
+- No code modified; no commit/push; Phase 3 not started.
 

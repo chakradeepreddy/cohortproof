@@ -32,7 +32,7 @@ Clean Analytical DuckDB Store (no direct identifiers)
 | --- | --- | --- | --- |
 | Phase 0 | Reconnaissance | Done (approved with 4 design corrections) | Workspace, Python env, schemas, data quality & privacy risks documented; no app code written prematurely. |
 | Phase 1 | Project Structure & Ingestion | Completed (awaiting review) | Modular package; configurable input folder; schema/FK/duplicate validation; full rejection log; DuckDB load; ingestion stats. |
-| Phase 2 | Normalization | Pending | Date, generic drug, lab unit, missing-value, duplicate, and invalid-record rules implemented with affected-row counts. |
+| Phase 2 | Normalization | Completed (awaiting review) | Date, generic drug, lab unit, missing-value, duplicate, and invalid-record rules implemented with affected-row counts. |
 | Phase 3 | Privacy Engine | Pending | Local secret key HMAC pseudonymization; all direct IDs/names/addresses/ENCOUNTER/PAYER replaced or dropped; output leak checks pass. |
 | Phase 4 | Research Query Engine | Pending | Exact Metformin / T2D / HbA1c SQL query; unit tests for all calendar-date, age, diagnosis, threshold, and duplicate edge cases. |
 | Phase 5 | Query API | Pending | FastAPI aggregate endpoints (diagnosis, drug, lab); consistent `< 10` suppression; safe error responses; no patient-level data. |

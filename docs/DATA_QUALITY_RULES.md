@@ -65,5 +65,28 @@
 | `observations.csv` | 1,480,409 | 1,479,160 | 1,249 | `EXACT_DUPLICATE_ROW`: 1,249 | `OBS_SEMANTIC_DUPLICATE_VARIANT`: 22 (`UNITS` literal `"null"`: 1,539 preserved) |
 | **Total** | **1,891,032** | **1,889,783** | **1,249** | **100% accounted (`conservation_check_passed = true`)** | **185 flagged rows preserved** |
 
-*(Phase 2 normalization affected-row counts will be added in Phase 2.)*
+### Phase 2 — Normalization (Actual Run: `outputs/clintrace_staging.duckdb`)
+
+| Rule ID | Table | Action | Affected Rows |
+| --- | --- | --- | ---: |
+| `PAT_DATE_STANDARDIZE` | `patients` | Standardize `BIRTHDATE` / `DEATHDATE` to literal `YYYY-MM-DD` `DATE` | 3,539 |
+| `PAT_INVALID_DEATHDATE_NULLED` | `patients` | Null invalid optional `DEATHDATE` (preserve patient row) | 0 |
+| `PAT_LITERAL_NULL_COERCED` | `patients` | Convert literal `'null'` in `DEATHDATE` to SQL `NULL` | 0 |
+| `COND_DATE_STANDARDIZE` | `conditions` | Standardize `START` / `STOP` to literal `YYYY-MM-DD` `DATE` | 35,874 |
+| `COND_INVALID_STOP_NULLED` | `conditions` | Null invalid or `STOP < START` condition `STOP` date | 0 |
+| `MED_DATE_STANDARDIZE` | `medications` | Standardize `START` / `STOP` to literal `YYYY-MM-DD` `DATE` | 371,210 |
+| `MED_STOP_BEFORE_START_NULLED` | `medications` | Preserve valid `START`, set `STOP < START` to `NULL` (`duration_days = NULL`) | **70** |
+| `MED_GENERIC_EXACT_CODE_MAP` | `medications` | Verified RxNorm code -> generic map (incl. metformin `860975`: 28,065 rows) | 98,083 |
+| `MED_GENERIC_RULE_CLEANED` | `medications` | Conservative strength/form/whitespace stripping | 271,696 |
+| `MED_AMBIGUOUS_BRAND_ONLY` | `medications` | Brand-only packs/devices flagged (`generic_name = NULL`, 16 codes) | 1,431 |
+| `MED_SEMANTIC_DUP_PRESERVED` | `medications` | Preserved billing/payer/encounter variants (`is_semantic_dup_variant = TRUE`) | **93** |
+| `OBS_DATE_STANDARDIZE` | `observations` | Standardize `DATE` to literal `YYYY-MM-DD` `DATE` (no UTC->IST shift) | 1,479,160 |
+| `OBS_LITERAL_NULL_UNIT_COERCED` | `observations` | Convert literal `'null'` string in `UNITS` to SQL `NULL` | **1,539** |
+| `OBS_SYNONYM_UNIT_NORMALIZED` | `observations` | `[iU]/L` -> `U/L` (ALP/ALT/AST: 30) & `ng/dl` -> `ng/dL` (Free T4: 9), factor `1.0` | **39** |
+| `OBS_GLOBULIN_AMBIGUOUS_FLAGGED` | `observations` | Globulin `10834-0` preserved untouched, excluded from combined-unit agg | **12,783** |
+| `OBS_EGFR_DISTINCT_DEF_FLAGGED` | `observations` | eGFR `33914-3` definitions kept distinct, excluded from combined-unit agg | **31,804** |
+| `OBS_HBA1C_VALIDATED` | `observations` | HbA1c `4548-4` validated numeric `%`, no rounding | **31,233** |
+| `OBS_SEMANTIC_DUP_PRESERVED` | `observations` | Preserved distinct-encounter/description variants (`is_semantic_dup_variant = TRUE`) | **22** |
+
+*Note:* Row conservation passed on all four tables (`1,889,783 in == 1,889,783 out + 0 rejected`). `stg_*` raw tables remain completely unmodified.
 
