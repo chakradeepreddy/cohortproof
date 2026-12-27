@@ -90,3 +90,14 @@
 
 *Note:* Row conservation passed on all four tables (`1,889,783 in == 1,889,783 out + 0 rejected`). `stg_*` raw tables remain completely unmodified.
 
+### Phase 3 — Privacy Engine Reconciliation (`outputs/clintrace_clean.duckdb`)
+
+| Normalized Table | Clean Table | Rows In | Rows Out | Reconciled | Columns Retained / Original |
+| --- | --- | ---: | ---: | --- | ---: |
+| `norm_patients` | `clean_patients` | 3,539 | 3,539 | `True` | 2 / 28 |
+| `norm_conditions` | `clean_conditions` | 35,874 | 35,874 | `True` | 6 / 9 |
+| `norm_medications` | `clean_medications` | 371,210 | 371,210 | `True` | 9 / 20 |
+| `norm_observations` | `clean_observations` | 1,479,160 | 1,479,160 | `True` | 10 / 15 |
+
+All row-level clinical data-quality flags (`stop_date_invalidated`, `duration_days`, `mapping_method`, `unit_quality_flag`, `include_in_combined_unit_agg`, `is_semantic_dup_variant`) are preserved intact in `clean_*`. Only identifying, financial, unnecessary demographic, raw-value, and free-text (`value_text`) columns were minimized.
+

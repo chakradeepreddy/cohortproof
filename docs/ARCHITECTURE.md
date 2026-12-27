@@ -32,6 +32,15 @@
 4. **Clean Analytical Tables** (`patients`, `conditions`, `medications`, `observations`, `normalization_audit`, `ingestion_summary`) contain only `patient_pseudo_id` and non-identifying/safe analytical columns.
 5. **Serving Layer**: FastAPI and Streamlit read **only** from the clean analytical DuckDB store and aggregate provenance JSON.
 
+## Actual Storage Separation (Implemented through Phase 3)
+
+| Store | Path (Git-ignored) | Contents | Classification |
+| --- | --- | --- | --- |
+| Raw Source CSVs | `coherent-clinical-data-csv/` | Unmodified original clinical CSVs | **Restricted** |
+| Staging / Normalization DB | `outputs/clintrace_staging.duckdb` (`199M`) | `stg_*`, `norm_*`, ingestion/normalization audit tables (contains direct IDs & `birth_date`) | **Restricted (pre-privacy)** |
+| Local HMAC Secret Key | `secrets/pseudonym.key` (mode `0600`) | 256-bit random hex key for stable HMAC-SHA256 pseudonymization | **Secret — never commit/export** |
+| Clean Analytical DB | `outputs/clintrace_clean.duckdb` (`17M`) | `clean_patients`, `clean_conditions`, `clean_medications`, `clean_observations`, `privacy_metadata` (NO direct IDs, NO mapping table, NO `birth_date`, NO key) | **Pseudonymized (NOT anonymized)** — requires aggregate-only access + `< 10` suppression |
+
 ## Planned Aggregate API Endpoints (Phase 5)
 
 - `GET /health` — Service and database status.

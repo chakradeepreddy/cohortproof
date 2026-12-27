@@ -20,15 +20,19 @@
 - `SSN` has **7 synthetic collisions** (3,532 distinct across 3,539 rows) and `DRIVERS` has **59 collisions**.
 - Therefore, pseudonymization MUST derive from `patients.Id` (verified 3,539 unique primary keys), never `SSN` or `DRIVERS`.
 
-## 2. Pseudonymization Mechanism (Phase 3)
+## 2. Implemented Pseudonymization & Data Minimization (Phase 3)
 
-- **Algorithm:** `HMAC-SHA256(secret_key, original_id)` truncated/encoded to a readable stable prefix (e.g., `PT_` + 16 hex chars, giving 64-bit collision-safe token for cohorts of millions — or full 32 hex chars for 128-bit space).
+- **Algorithm:** `HMAC-SHA256(secret_key, patients.Id)` formatted as `PT_<32 lowercase hex chars>` (128-bit collision-safe token).
+- **Important privacy semantics:** **Pseudonymization is NOT equivalent to anonymization.** Stable pseudonyms remain linkable across all four clinical tables and across reruns with the same secret key. Aggregate-only API access and `MIN_COHORT_SIZE = 10` suppression remain mandatory.
 - **Key Management:**
-  - Generate a random 256-bit key locally on first run (`secrets/pseudonym.key`, `0600` permissions).
-  - Never commit to Git (already ignored by `.gitignore` `secrets/` and `*.key`).
-  - Support env var override (`CLINTRACE_PSEUDO_KEY`) for reproducible automated testing.
-  - Because HMAC is deterministic for a fixed key, rerunning the pipeline produces identical `patient_pseudo_id` values across all four tables while keeping reversal infeasible without the key.
-- **No Mapping Table Stored Publicly:** Do not store original `Id` -> `patient_pseudo_id` inside the clean analytical DuckDB store or any exported artifact.
+  - Cryptographically random 256-bit key generated on first run at `secrets/pseudonym.key` with POSIX permissions `0600` (`-rw-------`).
+  - Ignored by Git (`git check-ignore` verified for `secrets/pseudonym.key`, `outputs/clintrace_clean.duckdb`, `outputs/privacy_report.json`).
+  - Supports `CLINTRACE_PSEUDO_KEY` environment-variable override for isolated automated tests (never logged or printed).
+  - **Key rotation note:** Rotating `secrets/pseudonym.key` changes every `patient_pseudo_id` and breaks longitudinal linkage with prior clean databases; rotation requires a controlled full reprocessing of downstream artifacts.
+- **No Reversible Mapping Table:** `_ephemeral_id_map` exists strictly as a DuckDB `TEMP` table during build and is explicitly dropped before committing `outputs/clintrace_clean.duckdb`.
+- **Restricted Derived Age:** `age_at_first_metformin` is computed during restricted read-only processing from `birth_date` and earliest valid metformin (`860975`) `start_date` using exact leap-year-aware calendar logic, then `birth_date` and `death_date` are dropped. Age itself can still be a quasi-identifier, so it must never be returned at patient level through the external API.
+- **Deliberate Free-Text & Quasi-Identifier Minimization:** Beyond direct identifiers, `clean_patients` drops `marital`, `race`, `ethnicity`, `gender`, `state`, `county`, `healthcare_expenses`, and `healthcare_coverage`; `clean_medications` drops `base_cost`, `payer_coverage`, `dispenses`, `total_cost`, raw `description`, `normalized_description`, `reason_code`, and `reason_description`; `clean_observations` drops `value_raw`, `unit_original`, and **`value_text`** (after discovering **2,144 unique ECG procedure text strings** in `29303009` and **1,539 `69453-9` cause-of-death labels**).
+- **Verified Leakage Scans (`outputs/privacy_report.json`):** `schema_leakage_passed = true`, `value_leakage_passed = true` (0 hits across patient IDs, encounter IDs, payer IDs, SSNs, driver licences, passports, addresses, full names, birth dates, death dates), `secret_leakage_passed = true`, `referential_integrity_passed = true`, `reproducibility_check_passed = true`.
 
 ## 3. Output Safeguards
 

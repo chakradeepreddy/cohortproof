@@ -130,3 +130,17 @@ All findings below come directly from full-file Phase 0 profiling of all 1,891,0
 
 *Anomalies:* **1,249 exact duplicate rows**, **1,271 semantic duplicate keys** `(PATIENT, DATE, CODE, VALUE, UNITS)` (22 differ in `ENCOUNTER`, 6 in `DESCRIPTION`).
 
+---
+
+## 5. Clean Pseudonymized Analytical Schema (`outputs/clintrace_clean.duckdb` — Phase 3)
+
+Minimized from `norm_*` using HMAC-SHA256 pseudonymization (`PT_<32 hex>`) with zero direct identifiers, zero `ENCOUNTER`/`PAYER` IDs, zero `birth_date`/`death_date`, zero financial/demographic quasi-identifiers, and zero free-text notes (`value_text` dropped after discovering 2,144 unique ECG notes and 1,539 cause-of-death labels).
+
+| Table | Rows | Columns Retained |
+| --- | ---: | --- |
+| `clean_patients` | 3,539 | `patient_pseudo_id`, `age_at_first_metformin` (`NULL` for 3,324 non-metformin patients; derived for 215) |
+| `clean_conditions` | 35,874 | `patient_pseudo_id`, `start_date`, `stop_date`, `stop_date_invalidated`, `diagnosis_code`, `diagnosis_description` |
+| `clean_medications` | 371,210 | `patient_pseudo_id`, `start_date`, `stop_date`, `stop_date_invalidated`, `duration_days`, `medication_code`, `generic_name`, `mapping_method`, `is_semantic_dup_variant` |
+| `clean_observations` | 1,479,160 | `patient_pseudo_id`, `obs_date`, `observation_code`, `description`, `obs_type`, `numeric_value`, `normalized_unit`, `unit_quality_flag`, `include_in_combined_unit_agg`, `is_semantic_dup_variant` |
+| `privacy_metadata` | 1 | `pipeline_version`, `pseudonym_algorithm`, `pseudonym_format`, `is_anonymized` (`FALSE`), `requires_aggregate_suppression` (`TRUE`), `min_cohort_size` (`10`), `created_at_utc` |
+

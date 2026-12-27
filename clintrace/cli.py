@@ -9,6 +9,12 @@ from pathlib import Path
 from clintrace.config import DEFAULT_INGESTION_REPORT_PATH, DEFAULT_OUTPUT_DIR, DEFAULT_STAGING_DB_PATH
 from clintrace.ingestion import SchemaValidationError, run_ingestion
 from clintrace.normalization import run_normalization
+from clintrace.privacy import (
+    DEFAULT_CLEAN_DB_PATH,
+    DEFAULT_KEY_PATH,
+    DEFAULT_PRIVACY_REPORT_PATH,
+    run_privacy_engine,
+)
 
 DEFAULT_NORMALIZATION_REPORT_PATH = DEFAULT_OUTPUT_DIR / "normalization_report.json"
 
@@ -58,6 +64,35 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_NORMALIZATION_REPORT_PATH,
         help="Output path for the JSON normalization audit report.",
+    )
+
+    priv_cmd = subparsers.add_parser(
+        "privatize",
+        help="Phase 3: Transform restricted norm_* tables into minimized pseudonymized clean DB.",
+    )
+    priv_cmd.add_argument(
+        "--staging-db-path",
+        type=Path,
+        default=DEFAULT_STAGING_DB_PATH,
+        help="Path to the restricted staging DuckDB database (opened read-only).",
+    )
+    priv_cmd.add_argument(
+        "--clean-db-path",
+        type=Path,
+        default=DEFAULT_CLEAN_DB_PATH,
+        help="Output path for the minimized pseudonymized clean DuckDB database.",
+    )
+    priv_cmd.add_argument(
+        "--key-path",
+        type=Path,
+        default=DEFAULT_KEY_PATH,
+        help="Path to the local HMAC-SHA256 secret key (generated if missing; ignored by Git).",
+    )
+    priv_cmd.add_argument(
+        "--report-path",
+        type=Path,
+        default=DEFAULT_PRIVACY_REPORT_PATH,
+        help="Output path for the PII-free JSON privacy report.",
     )
     return parser
 
@@ -120,6 +155,35 @@ def main(argv: list[str] | None = None) -> int:
                 f"out={tbl.rows_out:,}, rejected={tbl.rows_rejected:,}, "
                 f"transforms={sum(tbl.transformation_counts.values()):,}"
             )
+        print(f"Report written to: {args.report_path}")
+        return 0
+
+    if args.command == "privatize":
+        try:
+            report = run_privacy_engine(
+                staging_db_path=args.staging_db_path,
+                clean_db_path=args.clean_db_path,
+                key_path=args.key_path,
+                report_path=args.report_path,
+            )
+        except Exception as exc:
+            print(f"[ERROR] Privacy engine failed: {exc}", file=sys.stderr)
+            return 1
+
+        print(f"Privacy engine status: {report.status} ({report.duration_seconds:.2f}s)")
+        print(
+            f"Patients pseudonymized={report.patients_pseudonymized:,} "
+            f"(with_metformin_age={report.patients_with_derived_metformin_age:,}, "
+            f"without={report.patients_without_metformin_age:,})"
+        )
+        print(
+            f"Checks: ref_integrity={report.referential_integrity_passed} | "
+            f"schema_leak_free={report.schema_leakage_passed} | "
+            f"value_leak_free={report.value_leakage_passed} | "
+            f"secret_leak_free={report.secret_leakage_passed} | "
+            f"reproducible={report.reproducibility_check_passed}"
+        )
+        print(f"Clean DB written to: {args.clean_db_path}")
         print(f"Report written to: {args.report_path}")
         return 0
 

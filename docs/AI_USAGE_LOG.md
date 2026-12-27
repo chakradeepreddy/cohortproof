@@ -59,3 +59,21 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - CLI run on `outputs/clintrace_staging.duckdb`: `1,889,783` in = `1,889,783` out + `0` rejected in `2.64s`.
 - Verified `0` negative medication durations, `28,065` metformin `860975` rows mapped cleanly, `0` Globulin/eGFR rows flagged for combined-unit aggregation, and `outputs/normalization_report.json` free of PII/IDs.
 
+---
+
+## Phase 3 — Privacy Engine (2026-12-28)
+
+### What AI Was Used For
+- Designing and implementing `clintrace/privacy.py`, adding the `privatize` CLI subcommand in `clintrace/cli.py`, and writing `tests/test_privacy.py` covering all 18 privacy test scenarios.
+- Auditing `norm_observations.value_text` before choosing the minimized `clean_observations` schema.
+
+### Mistakes Caught / Corrections Made
+1. **Renamed columns reported inside `columns_removed`:** Initial `privacy_report.json` listed renamed source columns (`code`, `description`, `value_numeric`, `unit_normalized`) under `columns_removed` because it only checked `col not in retained`. Fixed by adding explicit `RENAMED_SOURCE_COLUMNS` tracking and re-running tests + `privatize`.
+2. **Avoided carrying `value_text` into `clean_observations`:** Inspecting actual data caught `2,144` unique ECG procedure strings (`29303009`) and `1,539` cause-of-death labels (`69453-9`); dropped `value_text` and `value_raw` cleanly while preserving all `1,479,160` rows.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: 15/15 passed (`9.39s`).
+- `clintrace privatize` on `outputs/clintrace_staging.duckdb`: `1.19s`, `outputs/clintrace_clean.duckdb` = `17M` (down from `199M` staging / `325 MiB` raw CSV).
+- `secrets/pseudonym.key` verified mode `-rw-------` (`0600`) and ignored by Git (`git check-ignore`).
+- Inspected `outputs/privacy_report.json` to confirm zero PII, zero original IDs, zero key material, and `is_anonymized: false`.
+

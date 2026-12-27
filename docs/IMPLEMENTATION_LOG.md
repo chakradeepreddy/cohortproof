@@ -150,3 +150,47 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - Re-ran `.venv/bin/pytest -v`: **9 passed in 8.89s**.
 - No code modified; no commit/push; Phase 3 not started.
 
+---
+
+## Phase 3 — Privacy Engine (2026-12-28)
+
+### Actions Taken
+- Inspected all column schemas of `norm_patients` (28 cols), `norm_conditions` (9 cols), `norm_medications` (20 cols), `norm_observations` (15 cols), and checked `git check-ignore` on `secrets/pseudonym.key`, `outputs/clintrace_clean.duckdb`, and `outputs/privacy_report.json`.
+- Inspected `norm_observations.value_text` and discovered **2,144 unique strings** in `29303009` (`Electrocardiographic procedure`) and **1,539** `69453-9` Cause of Death labels; deliberately dropped `value_text` and `value_raw` from `clean_observations` as a data-minimization measure.
+- Created `clintrace/privacy.py` implementing:
+  - 256-bit cryptographically random local secret key (`secrets/pseudonym.key`, POSIX mode `0600`) with `CLINTRACE_PSEUDO_KEY` env-var override for isolated tests.
+  - Stable `HMAC-SHA256` pseudonymization (`PT_<32 hex chars>`, 128-bit output) derived from `patients.Id` (never `SSN`).
+  - Restricted read-only access to `outputs/clintrace_staging.duckdb` (`read_only=True`).
+  - Exact derived `age_at_first_metformin` calculation (code `860975`, leap-year/birthday-exact) with original `birth_date` and `death_date` removed.
+  - Minimized separate DuckDB (`outputs/clintrace_clean.duckdb`) built atomically via `.tmp` swap, storing `clean_patients` (2 cols), `clean_conditions` (6 cols), `clean_medications` (9 cols), `clean_observations` (10 cols), and `privacy_metadata` (no mapping table, no secret key).
+  - Automated schema-leakage, value-leakage, secret-leakage, referential-integrity, reconciliation, and reproducibility checks.
+  - Explicit `RENAMED_SOURCE_COLUMNS` tracking so `privacy_report.json` cleanly distinguishes renamed columns from dropped columns.
+- Added `privatize` subcommand to `clintrace/cli.py`.
+- Created `tests/test_privacy.py` (6 test functions covering all 18 required test scenarios).
+- Executed `clintrace privatize` on the real dataset (`1.19s`, `outputs/clintrace_clean.duckdb` = `17M`, `outputs/privacy_report.json` = PII-free).
+
+### Files Created
+- `clintrace/privacy.py`
+- `tests/test_privacy.py`
+
+### Files Modified
+- `clintrace/cli.py`
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/ARCHITECTURE.md`
+- `docs/DATA_DICTIONARY.md`
+- `docs/PRIVACY_DESIGN.md`
+- `docs/DATA_QUALITY_RULES.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Problems Encountered & Fixes Applied
+- `privacy_report.json` initially listed renamed columns (`code`, `description`, `value_numeric`, `unit_normalized`) inside `columns_removed`. Added explicit `RENAMED_SOURCE_COLUMNS` exclusion in `clintrace/privacy.py` and re-ran tests + `privatize`.
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **15 passed in 9.39s** (0 failed).
+- `.venv/bin/python -m clintrace.cli privatize`: **SUCCESS in 1.19s** (`3,539` patients pseudonymized, `0` duplicate pseudonyms, `215` with metformin age, `3,324` without, `ref_integrity=True`, `schema_leak_free=True`, `value_leak_free=True`, `secret_leak_free=True`, `reproducible=True`).
+
+### Status
+- Phase 3 complete. No commits or pushes made. Waiting for user review before Phase 4 (Research Query Engine).
+
