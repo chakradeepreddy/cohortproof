@@ -291,3 +291,51 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - Updated `tests/test_api.py` to test final research count `0` (`403`), `9` (`403`), `10` (`200`, exact 8 keys), and real dataset `66` (`200`, exact 8 keys, `verification_agreed=True`, zero `PT_` or direct IDs).
 - Documented honestly that single-query `< 10` suppression does **not** protect completely against arbitrary overlapping queries or all differencing attacks.
 
+---
+
+## Phase 6 — Adversarial Bad-Input Testing (2026-12-28)
+
+### Actions Taken
+- Inspected existing pipeline modules (`ingestion.py`, `normalization.py`, `privacy.py`, `research.py`, `api.py`) and existing tests prior to writing adversarial scenarios.
+- Created `tests/test_adversarial.py` containing **43 deterministic synthetic adversarial test cases** spanning all 6 categories (A–F):
+  - **A. Malformed CSV inputs** (9 tests): empty CSV, header-only CSV, duplicate/blank headers, extra unexpected column (dropped by privacy layer), quoted commas/newlines/escaped quotes & 5,000-char field, blank row + unclosed quote, wrong delimiter, invalid UTF-8 header encoding, unexpected types / missing required fields.
+  - **B. Invalid clinical data** (11 tests incl. 8 parameterized dates): impossible/malformed calendar dates (`2021-02-29`, `2021-02-30`, `2020-13-01`, `2020-00-10`, `2020-04-31`, `01/02/2020`, `2020-5-1`, `yesterday`), `STOP < START` medication preservation, wrong HbA1c units (`mmol/mol`, `mg/dL`, blank), non-numeric/`NaN`/`inf`/`-Infinity`, mixed Globulin/eGFR units excluded from combined agg, literal `"null"` unit, extreme/negative numeric values, unknown clinical codes & brand-only packs.
+  - **C. Duplicates & referential integrity** (1 comprehensive multi-table test): exact & conflicting duplicate patient IDs, blank patient ID, orphan condition/medication/observation rows, diff-payer medication variant preserved & flagged, diff-encounter observation variant preserved & flagged, exact observation duplicate removed & accounted (`read == accepted + rejected`).
+  - **D. Privacy & identifier attacks** (1 end-to-end test): synthetic names, SSNs, driver licences, passports, email, phone, street address, patient/encounter/payer UUIDs, free-text clinical note, and secret key verified absent across all API responses and all 4 JSON reports; zero `PT_` strings in API responses; zero `PT_<32hex>` pseudonyms or mapping tables in clean DB.
+  - **E. API adversarial inputs** (17 tests): SQL injection payloads, quotes, whitespace/empty filters, unexpected params, 500-char params, negative/excessive limits, non-numeric/`NaN`/`inf` bounds, contradictory `gt >= lt`, DB deleted after startup (safe HTTP `500` with zero path/traceback leak), unexpected DB schema rejected at startup.
+  - **F. Pipeline failure & recovery** (4 tests): short/invalid-hex/short-file secret keys rejected, missing-file failure leaves no partial DB + clean rerun recovery + directory-as-DB-path rejected, privacy engine preserves existing clean DB when staging is missing, research engine rejects missing/staging DB.
+- Also verified deep mid-file invalid UTF-8 byte sequence (`501` read = `1` accepted + `500` rejected, `1` `MALFORMED_ROW`, `conservation_check_passed = True`).
+
+### Bugs Discovered & Fixes Applied
+1. **Raw `UnicodeDecodeError` on invalid UTF-8 CSV header (`clintrace/ingestion.py`):** `_read_and_validate_header()` let Python's raw `UnicodeDecodeError` escape instead of raising `SchemaValidationError`. Fixed with a minimal 2-line `except UnicodeDecodeError` wrapper raising `SchemaValidationError(f"Invalid UTF-8 encoding in CSV file: {schema.filename}")`.
+2. **Test assertion false positive in `test_d01` (`tests/test_adversarial.py`):** Searching bare `"PT_"` across `privacy_report.json` matched the documented format literal `"PT_<32hex>"`. Tightened assertions to check `"PT_" not in api_blobs` and `re.search(r"PT_[0-9a-f]{32}", combined) is None`.
+
+### Files Created
+- `tests/test_adversarial.py`
+
+### Files Modified
+- `clintrace/ingestion.py` (minimal 2-line `UnicodeDecodeError` -> `SchemaValidationError` fix)
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **65 passed, 1 warning in 17.86s** (0 failed, 0 skipped).
+- `git diff --check`: exit code `0` (clean).
+
+### Status
+- Phase 6 hardening complete. No commits or pushes made. Waiting for user review before Phase 7 (Provenance Ledger & Date-Shift Bonus).
+
+### Phase 6 Hardening Follow-Up (2026-12-28)
+1. **Consistent UTF-8 handling (`clintrace/ingestion.py`):** Discovered Python's 8 KB text buffer in `_read_and_validate_header()` caused invalid UTF-8 bytes in early data rows (e.g., row 3) to abort whole-file validation while bytes past 8 KB were rejected per-row by DuckDB. Changed `_read_and_validate_header()` to read ONLY the header line(s) in binary mode (balancing quotes for multi-line headers) and decode just the header as `utf-8-sig`. Now invalid UTF-8 in a header consistently raises `SchemaValidationError`, while invalid UTF-8 in ANY data row is consistently rejected row-by-row into `ingestion_rejections` (`MALFORMED_ROW`).
+2. **Deterministic mid-file UTF-8 test (`tests/test_adversarial.py`):** Added `test_a08b_invalid_utf8_mid_file_accounted_with_rejection_record` (valid header + 2 valid rows + 1 invalid UTF-8 row + 1 valid trailing row -> `rows_read=4`, `rows_accepted=3`, `rows_rejected=1`, `malformed_rows=1`, verified explicit `MALFORMED_ROW` record with fingerprint & safe details). Preserved header-level `test_a08`.
+3. **Strengthened clean-DB privacy scan (`test_d01`):** Added explicit `DESCRIBE` checks across all 4 clean tables (`clean_patients`, `clean_conditions`, `clean_medications`, `clean_observations`) asserting zero forbidden columns (`FORBIDDEN_COLUMN_NAMES` + `contact_info`, `email`, `phone`, `driver_license`, etc.), plus scanning every distinct value in every `VARCHAR` column across all 4 tables for every synthetic sensitive token and secret key hex/prefix, alongside existing API/report/mapping-table assertions.
+4. **Tests executed:** `.venv/bin/pytest -v` -> **66 passed, 1 warning in 17.80s**; `git diff --check` exit code `0`.
+
+### Phase 6 Final Compound Forbidden-Column Correction (2026-12-28)
+- Added `_normalize_column_name()` (handles `snake_case`, `camelCase`, hyphens, spaces) and token-based `_is_forbidden_column_name()` inside `tests/test_adversarial.py` with explicit allowlist `{"patient_pseudo_id", "generic_name"}`.
+- Wired `_is_forbidden_column_name()` into `test_d01` across all 4 clean tables.
+- Added 35 parameterized unit tests (`test_d02`): **15** forbidden compound names (`patient_ssn`, `full_name`, `original_encounter_id`, `patient_email`, `driver_license_number`, `patient_birth_date`, `payer_identifier`, `PatientBirthDate`, `Contact-Phone`, etc.) and **20** legitimate clean columns (`patient_pseudo_id`, `age_at_first_metformin`, `generic_name`, etc.).
+- No production code modified. Full suite: **101 passed, 1 warning in 18.14s**; `git diff --check` exit code `0`.
+

@@ -36,7 +36,7 @@ Clean Analytical DuckDB Store (no direct identifiers)
 | Phase 3 | Privacy Engine | Completed (awaiting review) | Local secret key HMAC pseudonymization; all direct IDs/names/addresses/ENCOUNTER/PAYER/BIRTHDATE/free-text removed; derived `age_at_first_metformin`; leak checks pass. |
 | Phase 4 | Research Query Engine | Completed (awaiting review) | Exact 5-CTE Metformin/T2D/HbA1c SQL query on clean DuckDB (`66` patients); independent pure-Python verification agrees; 22 edge-case tests pass. |
 | Phase 5 | Query API | Completed (awaiting review) | FastAPI aggregate endpoints (`/health`, `/privacy/policy`, `/research/metformin-hba1c`, `/aggregate/diagnoses`, `/aggregate/medications`, `/aggregate/labs`) with `< 10` suppression & unit safety. |
-| Phase 6 | Adversarial Testing | Pending | 3+ bad-input tests (bad unit, impossible date, unknown patient) + small-cohort suppression test; documented expected vs actual. |
+| Phase 6 | Adversarial Testing | Completed (awaiting review) | 79 adversarial tests (incl. compound forbidden-column detection, header & mid-file UTF-8, full clean-DB schema/value PII scans, API attacks, failure/recovery); 101/101 total tests pass. |
 | Phase 7 | Differentiation | Pending | Data Provenance & Quality Ledger (JSON + summary) and optional Date-Shift Invariance bonus with automated test. |
 | Phase 8 | Dashboard | Pending | Streamlit + Plotly dashboard readable in < 2 minutes showing research answer, quality ledger, privacy & bad-input results, bonus. |
 | Phase 9 | Final Validation | Pending | Fresh venv test, one-command pipeline, alternate input folder test, zero hardcoded IDs/answers, zero PII leaks, final docs. |

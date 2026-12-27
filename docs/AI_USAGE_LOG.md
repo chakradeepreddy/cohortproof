@@ -124,3 +124,26 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - Simplified `/research/metformin-hba1c` so it suppresses **all** final counts `< min_cohort_size` (including `0`) and exposes only the 8 approved public fields (no intermediate diagnostic counts, no `primary_sql_count`, no `independent_verification_count`), leaving Phase 4 code and internal report untouched.
 - Added honest limitation note that single-query `< 10` suppression does not fully prevent overlapping-query / differencing attacks.
 
+---
+
+## Phase 6 — Adversarial Bad-Input Testing (2026-12-28)
+
+### What AI Was Used For
+- Designing and implementing `tests/test_adversarial.py` (43 test cases across malformed CSVs, invalid clinical data, duplicate/referential integrity, PII/secret leakage, API attacks, and failure/recovery).
+- Diagnosing failures and applying the minimal 2-line UTF-8 error-handling fix in `clintrace/ingestion.py`.
+
+### Mistakes Caught / Corrections Made
+1. **Production defect caught — raw `UnicodeDecodeError` in CSV header validation:** `clintrace/ingestion.py` did not catch `UnicodeDecodeError` inside `_read_and_validate_header()`. Added minimal `except UnicodeDecodeError` raising `SchemaValidationError`.
+2. **Test assertion false positive in `test_d01`:** Asserting bare `"PT_"` against `privacy_report.json` matched the documented format literal `"PT_<32hex>"`. Refined to check `"PT_" not in api_blobs` and `re.search(r"PT_[0-9a-f]{32}", combined) is None`.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: **65 passed, 1 warning in 17.86s**.
+- Deep mid-file invalid UTF-8 check: `501` read = `1` accepted + `500` rejected (`1` `MALFORMED_ROW`), `conservation_check_passed = True`.
+- `git diff --check`: exit code `0`.
+
+### Phase 6 Hardening Follow-Up (2026-12-28)
+1. **Caught 8 KB text-buffer inconsistency in `_read_and_validate_header()`:** Invalid UTF-8 on row 3 failed whole-file ingestion while invalid UTF-8 past 8 KB failed per-row via DuckDB. Fixed by reading ONLY the header line(s) in binary mode and decoding just the header as `utf-8-sig`.
+2. **Replaced ad-hoc mid-file UTF-8 check with deterministic test `test_a08b`:** Asserts exact `rows_read=4`, `rows_accepted=3`, `rows_rejected=1`, `malformed_rows=1`, explicit `MALFORMED_ROW` record, and valid rows preserved.
+3. **Strengthened `test_d01`:** Added explicit forbidden-column assertions on all 4 clean tables and scanned every distinct value in every `VARCHAR` column of all 4 clean tables for every synthetic sensitive token and secret key.
+- Verified `.venv/bin/pytest -v`: **66 passed, 1 warning in 17.80s**; `git diff --check` exit code `0`.
+

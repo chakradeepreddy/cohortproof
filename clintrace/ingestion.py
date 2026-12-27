@@ -96,12 +96,34 @@ def _read_and_validate_header(csv_path: Path, schema: TableSchema) -> tuple[list
     if not csv_path.is_file():
         raise SchemaValidationError(f"Expected a file but found non-file: {schema.filename}")
 
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.reader(handle)
-        try:
-            header = next(reader)
-        except StopIteration as exc:
-            raise SchemaValidationError(f"CSV file is empty (no header row): {schema.filename}") from exc
+    # Read ONLY the header line(s) in binary mode so Python's 8 KB text buffer
+    # never triggers inconsistent whole-file failures for invalid UTF-8 bytes
+    # occurring in data rows after a valid header; data rows are consistently
+    # handled and logged by DuckDB's store_rejects reader.
+    header_bytes = b""
+    with csv_path.open("rb") as handle:
+        while True:
+            chunk = handle.readline()
+            if not chunk:
+                break
+            header_bytes += chunk
+            # Keep reading if a quoted header field spans multiple lines.
+            if header_bytes.count(b'"') % 2 == 0:
+                break
+
+    if not header_bytes:
+        raise SchemaValidationError(f"CSV file is empty (no header row): {schema.filename}")
+
+    try:
+        header_text = header_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise SchemaValidationError(f"Invalid UTF-8 encoding in CSV header: {schema.filename}") from exc
+
+    reader = csv.reader([header_text])
+    try:
+        header = next(reader)
+    except StopIteration as exc:
+        raise SchemaValidationError(f"CSV file is empty (no header row): {schema.filename}") from exc
 
     if len(header) != len(set(header)):
         raise SchemaValidationError(f"Duplicate column names detected in header of {schema.filename}")
