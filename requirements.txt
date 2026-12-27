@@ -1,0 +1,4 @@
+# Phase 1 dependencies (remaining API/UI stack added in Phases 5 and 8)
+duckdb>=1.0.0
+pytest>=8.0.0
+

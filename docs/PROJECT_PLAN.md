@@ -1,0 +1,58 @@
+# ClinTrace — Project Plan
+
+**Event:** Dumroo Hackathon 2026 — Problem 3: Mini Clinical Data Platform
+**Time Budget:** ~16 hours (solo)
+**Objective:** Correct, reliable, privacy-preserving, reproducible, and easily explainable clinical data platform.
+
+## Overall Architecture
+
+```
+Raw Clinical CSV Folder (configurable CLI arg)
+  │
+  ▼
+[Phase 1] Ingestion & Validation (CSV -> DuckDB staging + rejection log)
+  │
+  ▼
+[Phase 2] Normalization (dates, generic drugs, lab units, duplicates, nulls)
+  │
+  ▼
+[Phase 3] Privacy Engine (HMAC-SHA256 stable pseudonymization, PII removal)
+  │
+  ▼
+Clean Analytical DuckDB Store (no direct identifiers)
+  ├──► [Phase 4] Research Query Engine (exact Metformin / T2D / HbA1c SQL)
+  ├──► [Phase 5] FastAPI Aggregate Query API (min cohort threshold = 10)
+  ├──► [Phase 7] Data Provenance & Quality Ledger (JSON report) + Date-Shift Bonus
+  └──► [Phase 8] Streamlit Dashboard (research-oriented, aggregate-only)
+```
+
+## Phased Progress Checklist
+
+| Phase | Name | Status | Acceptance Criteria |
+| --- | --- | --- | --- |
+| Phase 0 | Reconnaissance | Done (approved with 4 design corrections) | Workspace, Python env, schemas, data quality & privacy risks documented; no app code written prematurely. |
+| Phase 1 | Project Structure & Ingestion | Completed (awaiting review) | Modular package; configurable input folder; schema/FK/duplicate validation; full rejection log; DuckDB load; ingestion stats. |
+| Phase 2 | Normalization | Pending | Date, generic drug, lab unit, missing-value, duplicate, and invalid-record rules implemented with affected-row counts. |
+| Phase 3 | Privacy Engine | Pending | Local secret key HMAC pseudonymization; all direct IDs/names/addresses/ENCOUNTER/PAYER replaced or dropped; output leak checks pass. |
+| Phase 4 | Research Query Engine | Pending | Exact Metformin / T2D / HbA1c SQL query; unit tests for all calendar-date, age, diagnosis, threshold, and duplicate edge cases. |
+| Phase 5 | Query API | Pending | FastAPI aggregate endpoints (diagnosis, drug, lab); consistent `< 10` suppression; safe error responses; no patient-level data. |
+| Phase 6 | Adversarial Testing | Pending | 3+ bad-input tests (bad unit, impossible date, unknown patient) + small-cohort suppression test; documented expected vs actual. |
+| Phase 7 | Differentiation | Pending | Data Provenance & Quality Ledger (JSON + summary) and optional Date-Shift Invariance bonus with automated test. |
+| Phase 8 | Dashboard | Pending | Streamlit + Plotly dashboard readable in < 2 minutes showing research answer, quality ledger, privacy & bad-input results, bonus. |
+| Phase 9 | Final Validation | Pending | Fresh venv test, one-command pipeline, alternate input folder test, zero hardcoded IDs/answers, zero PII leaks, final docs. |
+
+## Milestones
+
+1. **Core Correctness Gate (Phases 1–4):** Clean DuckDB pipeline producing verified research answer with edge-case tests.
+2. **Safety & API Gate (Phases 5–6):** Aggregate API with `< 10` suppression and passing adversarial tests.
+3. **Differentiation Gate (Phase 7):** Provenance ledger JSON + date-shift invariance proof.
+4. **Demo Readiness Gate (Phases 8–9):** Dashboard, one-command CLI, fresh-environment check, final submission doc.
+
+## Approved Design Decisions (Incorporated from Phase 0 Review)
+
+1. **Invalid Medication `STOP < START` (70 rows):** Preserve valid `START` date, set invalid `STOP` to `NULL` in normalized table (Phase 2), flag anomaly and log transformation so duration calculations are never corrupted.
+2. **Birthdate Privacy:** Use `BIRTHDATE` only in a restricted transformation stage to compute age on first metformin date; drop original `BIRTHDATE` from researcher-facing tables and outputs; include `BIRTHDATE` in temporary date-shift bonus (Phase 7).
+3. **Laboratory Unit Normalization:** Do NOT blindly convert Globulin `10834-0` `g/L` to `g/dL` (Synthea labeling anomaly); preserve in restricted staging, flag ambiguous records, and exclude incompatible measurements from combined-unit aggregations. Preserve clinically distinct eGFR (`33914-3`) definitions. Normalize synonymous ALP/ALT/AST (`[iU]/L` -> `U/L`) only after verifying equivalence.
+4. **Duplicate Handling:** Remove and log the 1,249 exact observation duplicates. Preserve the 22 non-exact semantic observation duplicates (distinct `ENCOUNTER`/`DESCRIPTION`) and 93 semantic medication duplicates (distinct cost/payer/encounter) with diagnostic flags.
+5. **Virtual Environment & Dependencies:** `.venv` on Python `3.13.5` with `duckdb` and `pytest` for Phase 1 (API/UI dependencies added in Phases 5 and 8).
+

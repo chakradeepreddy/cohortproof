@@ -1,0 +1,43 @@
+# ClinTrace — AI Usage Log (Honest Record)
+
+This document records actual AI assistance used during the hackathon, mistakes caught, corrections made, and manual verifications performed.
+
+## Phase 0 — Reconnaissance (2026-12-28)
+
+### What AI Was Used For
+- Designing and executing read-only Python profiling scripts (`profile_csvs.py`, `deep_dive.py`) against the four clinical CSVs.
+- Analyzing data schemas, multi-unit lab codes, duplicate patterns, timezone shift risk, identifier inventory, and small-cohort privacy risks.
+- Drafting the initial `docs/` suite and progress checklist.
+
+### Mistakes Caught / Assumptions Corrected
+1. **Assumed possible `CATEGORY` column in `observations.csv`:** The initial profiling script checked `"CATEGORY" in idx` (a common Synthea variant). Inspection of the actual header confirmed `observations.csv` has 8 columns (`DATE,PATIENT,ENCOUNTER,CODE,DESCRIPTION,VALUE,UNITS,TYPE`) and **no** `CATEGORY` column.
+2. **Blank string counted in `PASSPORT` distinct count:** The profiling script added empty string `""` to the distinct value set before checking uniqueness, making `PASSPORT` appear to have 3,436 distinct values across 3,435 non-blank rows. Caught during review (`3,539 - 104 = 3,435` unique non-blank + 1 blank).
+3. **Avoided unsafe unit-conversion assumption on Globulin (`10834-0`):** Initially a generic assumption would convert `g/dL` to `g/L` by multiplying by 10. Deep-dive inspection of actual value ranges revealed `g/L` rows are 2.0–3.5 (median 2.7) — already in `g/dL` physiological magnitude — so a blind 10x conversion would corrupt the dataset.
+
+### What Was Modified / Rejected
+- Rejected writing any application code before completing Phase 0 data inspection and user review.
+- Rejected computing/hardcoding the final research answer in Phase 0.
+
+### Manually Verified (To Be Reviewed by Developer)
+- Raw CSV headers and file sizes.
+- Phase 0 profiling outputs and proposed normalization decisions in `docs/DATA_QUALITY_RULES.md`.
+
+---
+
+## Phase 1 — Project Structure & Ingestion (2026-12-28)
+
+### What AI Was Used For
+- Investigating differences in the 22 semantic observation duplicates and 93 semantic medication duplicates.
+- Designing and implementing `clintrace/config.py`, `clintrace/ingestion.py`, `clintrace/cli.py`, and `tests/test_ingestion.py`.
+- Updating docs with the four user-mandated design corrections.
+
+### Mistakes Caught / Corrections Made
+1. **Assumed `strict_mode=false` would reject extra-column CSV rows:** Direct testing with DuckDB 2.0.1 proved `strict_mode=false` *silently truncated* extra columns without emitting a reject entry. Fixed by switching to `strict_mode=true` and adding an explicit 10-column test case in `tests/test_ingestion.py`.
+2. **Assumed DuckDB `store_rejects=true` logged 1 row per malformed CSV line:** First pytest run failed (`assert (10, 3, 7) == (5, 3, 2)`) because DuckDB logged 1 reject row per missing column (6 entries for 1 malformed line). Fixed by deduplicating rejects by `line` (`COUNT(DISTINCT line)` and `GROUP BY line`).
+3. **Missing `pythonpath` in `pyproject.toml`:** Plain `pytest` failed collection with `ModuleNotFoundError: No module named 'clintrace'`. Fixed by adding `pythonpath = ["."]`.
+
+### Manually Verified
+- `pytest -v`: 5/5 passed.
+- CLI run on `coherent-clinical-data-csv/`: `1,891,032` read = `1,889,783` accepted + `1,249` rejected, matching Phase 0 findings exactly.
+- Inspected `outputs/ingestion_report.json` to confirm no raw PII, patient IDs, or usernames appear in report output.
+
