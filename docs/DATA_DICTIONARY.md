@@ -144,3 +144,13 @@ Minimized from `norm_*` using HMAC-SHA256 pseudonymization (`PT_<32 hex>`) with 
 | `clean_observations` | 1,479,160 | `patient_pseudo_id`, `obs_date`, `observation_code`, `description`, `obs_type`, `numeric_value`, `normalized_unit`, `unit_quality_flag`, `include_in_combined_unit_agg`, `is_semantic_dup_variant` |
 | `privacy_metadata` | 1 | `pipeline_version`, `pseudonym_algorithm`, `pseudonym_format`, `is_anonymized` (`FALSE`), `requires_aggregate_suppression` (`TRUE`), `min_cohort_size` (`10`), `created_at_utc` |
 
+---
+
+## 6. Official Research Query Cohort Definitions (Phase 4)
+
+- **Type 2 Diabetes:** `clean_conditions.diagnosis_code = '44054006'` on **any** date.
+- **First Metformin Date:** `MIN(clean_medications.start_date)` where `medication_code = '860975'` and `start_date IS NOT NULL` (ignores `stop_date`).
+- **Adult Eligibility:** `clean_patients.age_at_first_metformin >= 18` (pre-derived inside Phase 3 restricted processing; no birthdates exist in clean DB).
+- **Qualifying HbA1c:** `clean_observations` where `observation_code = '4548-4'`, `obs_type = 'numeric'`, `normalized_unit = '%'`, `isfinite(numeric_value)`, `numeric_value > 5.7` (strict), and `obs_date > first_metformin_date` (strict calendar day).
+- **Aggregation:** `COUNT(DISTINCT patient_pseudo_id)` = **`66`** (verified independently in pure Python; observational only, not causal).
+

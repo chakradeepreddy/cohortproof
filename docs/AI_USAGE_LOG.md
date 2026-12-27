@@ -77,3 +77,22 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - `secrets/pseudonym.key` verified mode `-rw-------` (`0600`) and ignored by Git (`git check-ignore`).
 - Inspected `outputs/privacy_report.json` to confirm zero PII, zero original IDs, zero key material, and `is_anonymized: false`.
 
+---
+
+## Phase 4 — Clinical Research Query Engine (2026-12-28)
+
+### What AI Was Used For
+- Designing and implementing `clintrace/research.py` (5-CTE parameterized DuckDB SQL + independent pure-Python verifier + `< 10` diagnostic suppression).
+- Adding the `research` subcommand in `clintrace/cli.py`.
+- Writing `tests/test_research.py` covering all 22 synthetic edge cases, staging-DB rejection, clean-DB immutability, and real clean-DB execution.
+
+### Mistakes Caught / Corrections Made
+- **Comment discrepancy avoided in test fixture:** Initial mental count comment in `test_research.py` said `6` qualifying synthetic patients before listing `7` (`PT_01`, `PT_02`, `PT_05`, `PT_06`, `PT_07`, `PT_13`, `PT_21`); corrected the comment immediately to `7` and asserted `== 7` and `10` total qualifying observations.
+- **No SQL/Python disagreement:** Primary SQL (`66`) and independent pure-Python evaluator (`66`) agreed on the first run.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: 18/18 passed (`11.24s`).
+- `clintrace research` on `outputs/clintrace_clean.duckdb`: `66` qualifying patients, `agreed=True`, clean DB SHA-256 unchanged.
+- Verified operator sensitivity (`>` vs `>=` gives `70`/`68`/`72`; dropping `DISTINCT` gives `658`).
+- Inspected `outputs/research_report.json`: zero `PT_` pseudonymous IDs, zero PII, `< 10` same-day-only diagnostic suppressed, observational disclaimer included.
+

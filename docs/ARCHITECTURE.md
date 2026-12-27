@@ -41,6 +41,14 @@
 | Local HMAC Secret Key | `secrets/pseudonym.key` (mode `0600`) | 256-bit random hex key for stable HMAC-SHA256 pseudonymization | **Secret — never commit/export** |
 | Clean Analytical DB | `outputs/clintrace_clean.duckdb` (`17M`) | `clean_patients`, `clean_conditions`, `clean_medications`, `clean_observations`, `privacy_metadata` (NO direct IDs, NO mapping table, NO `birth_date`, NO key) | **Pseudonymized (NOT anonymized)** — requires aggregate-only access + `< 10` suppression |
 
+## Research Query Engine (Implemented in Phase 4)
+
+- **Module:** `clintrace/research.py` (`python -m clintrace.cli research --db-path outputs/clintrace_clean.duckdb --report-path outputs/research_report.json`)
+- **Input:** `outputs/clintrace_clean.duckdb` **only**, opened strictly `read_only=True`. Rejects non-clean databases missing `clean_*` schemas.
+- **Primary engine:** Parameterized 5-CTE DuckDB SQL (`t2d_patients` -> `first_metformin` -> `eligible_adults` -> `qualifying_hba1c` -> `final_qualifying_patients`).
+- **Independent verifier:** Pure-Python evaluator over minimal single-table SELECT extracts (no shared SQL CTEs). Raises error and exits non-zero if counts disagree.
+- **Output:** PII-free `outputs/research_report.json` with observational non-causal disclaimer and `< 10` suppression on diagnostic sub-counts.
+
 ## Planned Aggregate API Endpoints (Phase 5)
 
 - `GET /health` — Service and database status.

@@ -15,6 +15,7 @@ from clintrace.privacy import (
     DEFAULT_PRIVACY_REPORT_PATH,
     run_privacy_engine,
 )
+from clintrace.research import DEFAULT_RESEARCH_REPORT_PATH, run_research_query
 
 DEFAULT_NORMALIZATION_REPORT_PATH = DEFAULT_OUTPUT_DIR / "normalization_report.json"
 
@@ -93,6 +94,23 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_PRIVACY_REPORT_PATH,
         help="Output path for the PII-free JSON privacy report.",
+    )
+
+    research_cmd = subparsers.add_parser(
+        "research",
+        help="Phase 4: Execute and independently verify the official research query on clean DB.",
+    )
+    research_cmd.add_argument(
+        "--db-path",
+        type=Path,
+        default=DEFAULT_CLEAN_DB_PATH,
+        help="Path to the minimized pseudonymized clean DuckDB database (opened read-only).",
+    )
+    research_cmd.add_argument(
+        "--report-path",
+        type=Path,
+        default=DEFAULT_RESEARCH_REPORT_PATH,
+        help="Output path for the PII-free JSON research report.",
     )
     return parser
 
@@ -184,6 +202,26 @@ def main(argv: list[str] | None = None) -> int:
             f"reproducible={report.reproducibility_check_passed}"
         )
         print(f"Clean DB written to: {args.clean_db_path}")
+        print(f"Report written to: {args.report_path}")
+        return 0
+
+    if args.command == "research":
+        try:
+            report = run_research_query(
+                db_path=args.db_path,
+                report_path=args.report_path,
+            )
+        except Exception as exc:
+            print(f"[ERROR] Research query failed: {exc}", file=sys.stderr)
+            return 1
+
+        print(f"Research query status: {report.validation_status}")
+        print(f"Qualifying patient count: {report.qualifying_patient_count}")
+        print(
+            f"Verification: primary_sql={report.primary_sql_count} | "
+            f"independent_python={report.independent_verification_count} | "
+            f"agreed={report.verification_agreed}"
+        )
         print(f"Report written to: {args.report_path}")
         return 0
 

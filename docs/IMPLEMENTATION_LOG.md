@@ -192,5 +192,50 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - `.venv/bin/python -m clintrace.cli privatize`: **SUCCESS in 1.19s** (`3,539` patients pseudonymized, `0` duplicate pseudonyms, `215` with metformin age, `3,324` without, `ref_integrity=True`, `schema_leak_free=True`, `value_leak_free=True`, `secret_leak_free=True`, `reproducible=True`).
 
 ### Status
-- Phase 3 complete. No commits or pushes made. Waiting for user review before Phase 4 (Research Query Engine).
+- Phase 3 complete. Approved; proceeded to Phase 4.
+
+---
+
+## Phase 4 — Clinical Research Query Engine (2026-12-28)
+
+### Actions Taken
+- Inspected the actual table schemas of `outputs/clintrace_clean.duckdb` (`clean_patients`, `clean_conditions`, `clean_medications`, `clean_observations`, `privacy_metadata`).
+- Created `clintrace/research.py` reading **only** `outputs/clintrace_clean.duckdb` in strict `read_only=True` mode (never accessing `clintrace_staging.duckdb` or source CSVs).
+- Implemented the transparent 5-CTE parameterized DuckDB SQL query (`t2d_patients`, `first_metformin`, `eligible_adults`, `qualifying_hba1c`, `final_qualifying_patients`) using exact codes SNOMED `44054006`, RxNorm `860975`, LOINC `4548-4`, unit `%`, strict `numeric_value > 5.7`, `age_at_first_metformin >= 18`, strict `obs_date > first_metformin_date`, and `DISTINCT patient_pseudo_id`.
+- Implemented an independent pure-Python verifier (`_verify_independently_in_python`) over separate single-table SELECT extracts (no shared SQL CTEs) to cross-check the SQL result.
+- Added `to_safe_dict()` suppression in `research_report.json` so any intermediate diagnostic positive count `< 10` is suppressed instead of published raw.
+- Added `research` subcommand to `clintrace/cli.py`.
+- Created `tests/test_research.py` covering all 22 required edge cases, staging-DB rejection, clean-DB byte-for-byte immutability, suppression of small diagnostic sub-counts, zero `PT_` pseudo-ID leakage in reports, and real clean-DB execution.
+- Executed `clintrace research` and ran a read-only operator-sensitivity check (`>` vs `>=` and `DISTINCT` vs row count).
+
+### Files Created
+- `clintrace/research.py`
+- `tests/test_research.py`
+
+### Files Modified
+- `clintrace/cli.py`
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/ARCHITECTURE.md`
+- `docs/DATA_DICTIONARY.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Key Result & Verification Evidence
+- **Official research answer:** **`66` distinct qualifying patients**
+- **Independent pure-Python verification:** **`66`** (`verification_agreed = true`, `validation_status = "PASSED"`)
+- **Intermediate funnel:** `382` distinct T2D (`44054006`) -> `215` distinct metformin (`860975`) with valid `start_date` -> `215` T2D + metformin -> `215` aged `>= 18` -> **`66`** with `>= 1` HbA1c `> 5.7%` strictly after first metformin date (`658` qualifying observation rows deduplicated to `66` distinct patients; `31` adult T2D/metformin patients had HbA1c `== 5.7%` after first metformin; same-day-only count `< 10` suppressed in `outputs/research_report.json`).
+- **Operator sensitivity check (internal read-only audit):**
+  - Strict correct rule (`obs_date > fm_date`, `HbA1c > 5.7`, `DISTINCT`): **`66`**
+  - Wrong `obs_date >= fm_date`: `70`
+  - Wrong `HbA1c >= 5.7`: `68`
+  - Both `>=` bugs: `72`
+  - Missing `DISTINCT` (row count): `658`
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **18 passed in 11.24s** (0 failed).
+- `.venv/bin/python -m clintrace.cli research --db-path outputs/clintrace_clean.duckdb --report-path outputs/research_report.json`: **PASSED** (`66`, `agreed=True`).
+
+### Status
+- Phase 4 complete. No commits or pushes made. Waiting for user review before Phase 5 (Query API).
 
