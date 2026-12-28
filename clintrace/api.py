@@ -172,7 +172,7 @@ def create_app(
     db_path: Path = DEFAULT_CLEAN_DB_PATH,
     min_cohort_size: int = MIN_COHORT_SIZE,
 ) -> FastAPI:
-    """Application factory for the ClinTrace aggregate-only FastAPI service."""
+    """Application factory for the CohortProof aggregate-only FastAPI service."""
     resolved_db = Path(db_path)
     if min_cohort_size < MIN_COHORT_SIZE:
         raise ValueError(
@@ -183,7 +183,7 @@ def create_app(
     _validate_api_db(resolved_db)
 
     app = FastAPI(
-        title="ClinTrace Aggregate Query API",
+        title="CohortProof Aggregate Query API",
         version=__version__,
         description=(
             "Privacy-preserving, aggregate-only query API backed by the minimized "

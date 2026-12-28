@@ -1,4 +1,6 @@
-# ClinTrace — Project Plan
+# CohortProof — Project Plan
+
+> *Brand note:* Previously developed under the working name *ClinTrace*; renamed to **CohortProof** ("Every cohort. Every transformation. Every claim — traceable."). Internal package (`clintrace/`), CLI (`python -m clintrace.cli`), DB paths, and env vars remain unchanged for compatibility.
 
 **Event:** Dumroo Hackathon 2026 — Problem 3: Mini Clinical Data Platform
 **Time Budget:** ~16 hours (solo)
@@ -39,7 +41,7 @@ Clean Analytical DuckDB Store (no direct identifiers)
 | Phase 6 | Adversarial Testing | Completed (awaiting review) | 79 adversarial tests (incl. compound forbidden-column detection, header & mid-file UTF-8, full clean-DB schema/value PII scans, API attacks, failure/recovery); 101/101 total tests pass. |
 | Phase 7 | Differentiation (Date-Shift Bonus) | Completed with documented caveat (awaiting review) | Truly atomic single-rename date-shift harness (`clintrace/date_shift.py`) with strict row-shape & FK validation + 24 synthetic tests; honestly documents that calendar-birthday age is kept unchanged and cannot guarantee universal invariance under arbitrary non-4-year-cycle leap-day shifts; 125/125 total tests pass. |
 | Phase 8 | Data Provenance & Quality Ledger | Completed (hardened allowlist v1.3.0, awaiting review) | Schema v1.3.0 JSON ledger (`clintrace/provenance.py`, `clintrace provenance`): strict nested allowlists, exact config value + SHA-256 recomputation, independent ingestion/normalization/privacy table reconciliation (`privacy.table_reconciliation` preserves exact 4 minimal records `{norm_table, norm_rows, clean_rows, matched}`), privacy/research `SUCCESS` invariants, 19-ID `rules_audit` allowlist/dedup, logical artifact label (`clean_database`), strict UTC-only timestamp validation, `SUCCESS`/`PARTIAL`/`FAILED` (CLI `0`/`2`/`1`). Real ledger audit: `SUCCESS`, `1,891,032` source rows, `1,249` rejected, research result `66`. Tests: `47/47` provenance, `172/172` total (`31.49s`, 1 existing `StarletteDeprecationWarning`). |
-| Phase 9 | Dashboard & Final Validation | Pending | Streamlit + Plotly dashboard readable in < 2 minutes; fresh venv test, one-command pipeline, alternate input folder test, final docs. |
+| Phase 9 | User-Facing Experience (Dashboard) | Completed (CohortProof final polish, awaiting review) | CohortProof dashboard (`dashboard/app.py`, `data_loader.py`, `charts.py`, `theme.py`, `.streamlit/config.toml`) with 6 sections, Verification Chain motif, Proof Certificate card, loopback-only proxy bypass (`trust_env=False` for loopback; remote preserved), individual SHA-256 copy controls (`st.iframe`, clipboard + fallback), Data Quality chart margin/log-scale/hover-toolbar polish, Connection Settings local-path privacy (`Project provenance ledger`), `22/22` dashboard tests, `194/194` total tests pass. |
 
 ## Milestones
 

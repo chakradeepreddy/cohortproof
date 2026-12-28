@@ -1,4 +1,4 @@
-# ClinTrace — Data Dictionary (Verified from Phase 0 Inspection)
+# CohortProof — Data Dictionary (Verified from Phase 0 Inspection)
 
 Source directory inspected: `coherent-clinical-data-csv/` (synthetic Synthea-format cohort, ~325 MiB / 341 MB decimal total).
 All findings below come directly from full-file Phase 0 profiling of all 1,891,032 rows.

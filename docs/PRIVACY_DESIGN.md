@@ -1,4 +1,4 @@
-# ClinTrace — Privacy Design
+# CohortProof — Privacy Design
 
 > Status: Initial design from Phase 0 audit. Controls will be implemented in Phase 3 & Phase 5 and verified in Phase 6.
 

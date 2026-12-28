@@ -1,4 +1,6 @@
-# ClinTrace — Architecture (Initial Design — Phase 0)
+# CohortProof — Architecture
+
+> *Brand note:* Previously developed under the working name *ClinTrace*. Internal package (`clintrace/`), CLI (`python -m clintrace.cli`), DB filenames (`clintrace_staging.duckdb`, `clintrace_clean.duckdb`), and env vars remain unchanged for compatibility.
 
 > Status: Draft based on Phase 0 reconnaissance. Will be finalized as Phases 1–8 are implemented.
 

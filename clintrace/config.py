@@ -1,4 +1,4 @@
-"""Configuration constants and verified CSV schema definitions for ClinTrace."""
+"""Configuration constants and verified CSV schema definitions for CohortProof."""
 
 from __future__ import annotations
 

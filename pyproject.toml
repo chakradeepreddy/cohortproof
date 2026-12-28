@@ -5,12 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "clintrace"
 version = "0.1.0"
-description = "Privacy-first Clinical Data Engineering & Research Platform"
+description = "CohortProof — Privacy-first clinical data engineering, provenance, data quality, and research intelligence platform"
 requires-python = ">=3.11"
 dependencies = [
     "duckdb>=1.0.0",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
+    "streamlit>=1.40.0",
+    "plotly>=5.24.0",
 ]
 
 [project.optional-dependencies]

@@ -1,4 +1,6 @@
-# ClinTrace — AI Usage Log (Honest Record)
+# CohortProof — AI Usage Log (Honest Record)
+
+> **Brand Rename Note (2026-12-28):** Product renamed from **ClinTrace** to **CohortProof**. Historical entries below preserve the original name *ClinTrace* accurately. Internal technical identifiers (`clintrace/`, `python -m clintrace.cli`, DB filenames, and env vars) remain unchanged.
 
 This document records actual AI assistance used during the hackathon, mistakes caught, corrections made, and manual verifications performed.
 
@@ -212,4 +214,31 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - **Edge case caught by regression suite during run:** First v1.3.0 run (`171 passed, 1 failed`) showed `test_strict_table_set_and_cross_stage_reconciliation` failed because `_validate_privacy_section()` checked `norm_rows == normalization.rows_out` even when `normalization` was `FAILED`. Scoped the cross-stage checks inside `_validate_privacy_section()` to `norm_status == "SUCCESS"` / `ing_status == "SUCCESS"` so failed-stage ledgers validate cleanly while every `SUCCESS` ledger enforces exact 3-stage reconciliation.
 - Verified regenerated `outputs/provenance_ledger.json` (`8,211` bytes, schema `1.3.0`, `overall_status: SUCCESS`, `1,891,032` source rows, `1,249` rejected, `4` matched reconciliation records, artifact key `clean_database`, research result `66`, `AUDIT: CLEAN`).
 - Verified `.venv/bin/pytest -v`: **`172 passed, 1 warning in 31.49s`** (`47/47` provenance); `git diff --check` exit code `0`.
+
+---
+
+## Phase 9 — User-Facing Experience (2026-12-28)
+
+### What AI Was Used For
+- Designing and implementing the **Clinical Research Command Center** (`dashboard/app.py`, `data_loader.py`, `theme.py`, `charts.py`, `.streamlit/config.toml`) and `tests/test_dashboard.py`.
+- Verifying live in-process integration against the existing FastAPI service and validated schema `v1.3.0` provenance ledger.
+
+### Honest Issues & Limitations Recorded
+1. **Browser visual QA blocked:** Attempted Chrome inspection of `http://127.0.0.1:8501` via the `browser` subagent, which failed because Chrome remote debugging (`DevToolsActivePort`) was not enabled on this host. Verified page rendering programmatically via Streamlit `AppTest` and live API behavior via in-process `TestClient` transport; actual pixel-level visual inspection in Chrome remains a manual review step.
+2. **Sandbox loopback proxy behavior:** Inside the sandbox environment, calling `http://127.0.0.1:8000` with `httpx.Client` hit sandbox TCP/proxy restrictions (`400` / `Operation not permitted`). Confirmed live integration cleanly via `TestClient` ASGI transport against the real `clintrace_clean.duckdb`; local unsandboxed users launch both servers normally as documented in `README.md`.
+3. **Minor bug caught:** `AppTest.from_file("dashboard/app.py")` resolved relative to `tests/`; fixed using `Path(__file__).resolve().parent.parent / "dashboard" / "app.py"`, and added a repo-root `sys.path` guard to `dashboard/app.py`.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: **`180 passed, 1 warning in 33.82s`** (8/8 dashboard tests; zero Phase 1–8 regressions).
+- Live in-process integration smoke test passed (`ledger=OK SUCCESS`, `research=66`, `diag 44054006=382`, `med 1373463=SUPPRESSED 403`, Globulin/eGFR separated with warnings).
+
+### Phase 9 API Connectivity Fix & Visual Refinement (2026-12-28)
+- Diagnosed and proved the exact cause of dashboard `HTTP 400`: `HTTP_PROXY`/`HTTPS_PROXY` (`http://127.0.0.1:49286`) intercepted loopback requests without `NO_PROXY`, returning `Direct IP access is not allowed`. Applied scoped `trust_env=not is_loopback_url(base_url)` bypass while preserving remote proxies and genuine HTTP `400` errors.
+- Caught and replaced 5 deprecated `use_container_width=True` calls in `dashboard/app.py` with `width="stretch"` during the real-data 6-page `AppTest` run.
+- Added Verification Chain motif, Proof Certificate research card, KPI index labels, and 10 new regression tests (`18/18` dashboard tests; `190 passed, 1 warning in 34.74s`).
+
+### Phase 9 Final Polish (2026-12-28)
+- Added individual SHA-256 Copy controls (`fingerprint_copy_component_html`), Data Quality chart margin/log-scale/toolbar polish (`PLOTLY_CHART_CONFIG`), and Connection Settings local-path privacy (`friendly_ledger_label`).
+- Caught Streamlit deprecation warning on `st.components.v1.html` during real-data 6-page check and swapped cleanly to `st.iframe` (zero warnings).
+- Verified `22/22` dashboard tests and **`194 passed, 1 warning in 31.98s`**; `git diff --check` exit code `0`.
 

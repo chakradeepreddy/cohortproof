@@ -1,4 +1,6 @@
-# ClinTrace — Implementation Log
+# CohortProof — Implementation Log
+
+> **Brand Rename Note (2026-12-28):** Product renamed from **ClinTrace** to **CohortProof** (*"Every cohort. Every transformation. Every claim — traceable."*). Historical entries below preserve the original working name *ClinTrace* accurately to reflect the development timeline. Internal technical identifiers (`clintrace/`, `python -m clintrace.cli`, `clintrace_staging.duckdb`, `clintrace_clean.duckdb`, `CLINTRACE_PSEUDO_KEY`, `CLINTRACE_API_URL`) remain unchanged for compatibility.
 
 This log records actual actions, decisions, issues, fixes, and test results chronologically. No fabricated entries.
 
@@ -442,6 +444,67 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 4. **Tests added (`tests/test_provenance.py`, now `47` tests):** `test_privacy_table_reconciliation_preserved_and_tampering_rejected` tests removing a record, duplicating a table, unknown table, tampered `norm_rows` (vs `clean_rows` and vs `normalization.rows_out`), tampered `clean_rows`, `matched=False`, tampered patient count, extra `columns_removed` key, non-bool `matched`, and bool `norm_rows`.
 5. **Ledger regenerated & audited:** `outputs/provenance_ledger.json` (`8,211` bytes, schema **`1.3.0`**, `overall_status: SUCCESS`, `1,891,032` source rows, `1,249` rejected, `4` matched reconciliation records, logical artifact key `clean_database`, research result `66`, zero PII/pseudonyms/secrets/raw DB filenames/column lists/intermediate diagnostics).
 6. **Verification:** `.venv/bin/pytest -v` -> **`172 passed, 1 warning in 31.49s`** (`47/47` provenance); `git diff --check` exit code `0`.
+
+---
+
+## Phase 9 — User-Facing Experience (Clinical Research Command Center, 2026-12-28)
+
+### Actions Taken
+- Installed `streamlit 1.69.0` and `plotly 7.3.0` inside `.venv`; updated `requirements.txt` and `pyproject.toml`.
+- Built modular Streamlit + Plotly interface with zero Phase 1–8 module modifications:
+  - `.streamlit/config.toml` — Light base theme matching soft warm neutral canvas (`#F5F4F0`) and restrained clinical teal (`#0D7C7B`).
+  - `dashboard/data_loader.py` — Pure-Python `load_provenance_ledger()` (strict `validate_ledger()` gate), `ClinTraceApiClient` (all 6 existing FastAPI endpoints, graceful `UNAVAILABLE`/`SUPPRESSED`/`INVALID_PARAMS`/`ERROR` states), `load_dashboard_snapshot()`, `format_int()`, and `safe_get()`. Zero hardcoded real-data metrics or mock fallback data.
+  - `dashboard/theme.py` — Cohesive **Clinical Research Command Center** design system (`IBM Plex Sans` + `IBM Plex Mono` tabular numerals, deep Midnight Navy sidebar & hero `#0B1220`, warm neutral canvas `#F5F4F0`, crisp white hairline-bordered cards, restrained teal/amber/red semantics, HTML-escaping helper `esc()` on every dynamic value).
+  - `dashboard/charts.py` — 4 purposeful Plotly figures: accepted vs rejected volume by table, normalization actions & quality flags (log scale), disclosed aggregate cohort bar chart, and robust lab distribution IQR (`P25`/`Median`/`P75` + `Mean`, raw `min`/`max` omitted).
+  - `dashboard/app.py` — 6 sections: **Overview**, **Data Pipeline**, **Data Quality**, **Privacy Center**, **Research Explorer** (official research spotlight + live Diagnoses/Medications/Labs tabs with HTTP `403` suppression & unit-safety warnings), and **Provenance Ledger** (schema v1.3.0 metadata, SHA-256 digests with `clean_database` logical label, Ingestion/Normalization/Privacy 4-table reconciliation, Research Verification, validated JSON download).
+- Created `tests/test_dashboard.py` (8 tests: missing ledger, invalid JSON/non-object/tampered ledger, API connect refusal + HTTP `403`/`422`/`500`, missing optional fields & failed-stage snapshot, empty-dataset charts, XSS HTML escaping & zero hardcoded real-data literals, Streamlit `AppTest` rendering all 6 pages with synthetic ledger & zero PII/secret leak, and `AppTest` missing-ledger rendering).
+- Verified live in-process integration (`FastAPI TestClient` transport wired directly into `ClinTraceApiClient` + real `outputs/provenance_ledger.json`): `ledger=OK SUCCESS`, `health=OK`, `privacy_policy=OK (min_cs=10)`, `research=OK (66, agreed=True)`, `diag 44054006=382`, `med 1373463=SUPPRESSED 403`, `lab 10834-0` separated `('g/L', 1065, warning=True)` & `('g/dL', 10, warning=True)`, `lab 33914-3` separated `('mL/min', 1299, warning=True)` & `('mL/min/{1.73_m2}', 372, warning=True)`.
+- Attempted live browser screenshot inspection via `browser` subagent against `http://127.0.0.1:8501`; blocked because Chrome remote debugging (`DevToolsActivePort`) is not enabled on this host. Documented honestly as a pending manual visual check.
+
+### Minor Issues Caught & Fixed
+1. `AppTest.from_file("dashboard/app.py")` resolved relative to `tests/` -> changed to `Path(__file__).resolve().parent.parent / "dashboard" / "app.py"`.
+2. Added project-root `sys.path` guard at top of `dashboard/app.py` so `streamlit run dashboard/app.py` imports `clintrace.*` cleanly from any working directory.
+3. Cleaned minor redundant conditional expressions and table badge loop in `dashboard/app.py`.
+
+### Files Created
+- `.streamlit/config.toml`
+- `dashboard/__init__.py`
+- `dashboard/data_loader.py`
+- `dashboard/theme.py`
+- `dashboard/charts.py`
+- `dashboard/app.py`
+- `tests/test_dashboard.py`
+
+### Files Modified
+- `requirements.txt`
+- `pyproject.toml`
+- `README.md`
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **`180 passed, 1 warning in 33.82s`** (`8/8` dashboard tests; zero Phase 1–8 regressions).
+- Re-ran `.venv/bin/pytest tests/test_dashboard.py -v` after minor cleanup in `dashboard/app.py`.
+
+### Status
+- Phase 9 final polish complete (no files staged, no commits, no pushes). Waiting for independent review.
+
+### Phase 9 Final Polish (2026-12-28)
+1. **Individual SHA-256 copy controls (`dashboard/theme.py`, `dashboard/app.py`):** Added `fingerprint_copy_component_html()` rendered via `st.iframe` (replacing deprecated `st.components.v1.html`, zero warnings) with full 64-hex hashes and per-row Copy buttons for Configuration, Source Dataset, and Output Artifact (`clean_database`) SHA-256 digests, `navigator.clipboard.writeText` + `<textarea>` fallback, `Copied`/`Failed` feedback, `data-copy` attribute escaping, and preserved Download Validated Ledger JSON button.
+2. **Data Quality chart polish (`dashboard/charts.py`, `dashboard/app.py`):** Added hover-only `PLOTLY_CHART_CONFIG` (logo hidden, clutter tools removed), `automargin=True`, generous right margins (`r=88` on quality actions, `r=72` on aggregate bars), explicit log₁₀ upper bound headroom so outside labels never clip, and clear subtitle explaining log₁₀ scaling.
+3. **Connection Settings privacy (`dashboard/data_loader.py`, `dashboard/app.py`):** Added `friendly_ledger_label()` showing `"Project provenance ledger"` instead of the full local path/username in the normal UI, plus an empty optional override input preserving custom path behavior and `CLINTRACE_API_URL`.
+4. **Tests expanded (`tests/test_dashboard.py`, now `22` tests):** Added tests for `fingerprint_copy_component_html()`, `friendly_ledger_label()`, chart margins/log-range/`PLOTLY_CHART_CONFIG`, and default UI sidebar hiding `/Users/` and full ledger path.
+5. **Verification:** `.venv/bin/pytest -v` -> **`194 passed, 1 warning in 31.98s`** (`22/22` dashboard tests re-run clean after `st.iframe` swap); all 6 pages verified clean with zero `/Users/`, username, `PT_`, or raw DB filename leaks; `git diff --check` exit code `0`.
+
+### Phase 9 API Connectivity Fix & Visual Refinement (2026-12-28)
+1. **Verified HTTP 400 root cause:** Confirmed `HTTP_PROXY`/`HTTPS_PROXY`/`http_proxy`/`https_proxy` were set to `http://127.0.0.1:49286` with no `NO_PROXY`. With default `httpx.Client(trust_env=True)`, requests to `http://127.0.0.1:8000/health` returned `HTTP 400: Direct IP access is not allowed`. With `trust_env=False` inside the sandbox, raw TCP loopback returned `ConnectError: [Errno 1] Operation not permitted` (standard sandbox boundary).
+2. **Scoped loopback proxy bypass (`dashboard/data_loader.py`):** Added `is_loopback_url()` (`localhost`, `127.0.0.0/8`, `::1` via `ipaddress.is_loopback`) and `ClinTraceApiClient.trust_env = not is_loopback_url(base_url)` so local FastAPI calls bypass external proxies while remote API hosts keep legitimate corporate proxy settings. Genuine HTTP `400` responses remain visible as `ApiResult(status="ERROR", http_status=400)`.
+3. **Visual refinement (`dashboard/theme.py`, `dashboard/app.py`, `dashboard/charts.py`):** Preserved Midnight Navy sidebar, warm neutral canvas, teal accent, and `IBM Plex Sans`/`Mono`. Added the **Verification Chain** traceability rail (`Source Intake` ─ `Normalization` ─ `Privacy Gate` ─ `Verified Claim`), redesigned the research spotlight as a two-zone **Proof Certificate Card** (distinguishing `LIVE API`, `FROM LEDGER · NOT LIVE`, and `COHORT SUPPRESSED`), added subtle KPI index labels (`01`–`04`), refined responsive breakpoints, and replaced deprecated `use_container_width=True` with `width="stretch"`.
+4. **Tests expanded (`tests/test_dashboard.py`, now `18` tests):** Added 8 parameterized `is_loopback_url` / `trust_env` tests, `SpyClient` verification that `trust_env` is `[False, True]` for loopback vs remote and genuine HTTP `400` is preserved, and `verification_chain_html()` XSS-escaping test.
+5. **Verified all 6 pages on real data:** In-process `TestClient` transport verified `Overview`, `Data Pipeline`, `Data Quality`, `Privacy Center`, `Research Explorer` (incl. `1373463` suppression & `10834-0` Globulin unit separation), and `Provenance Ledger` — zero exceptions, zero `PT_` leaks, zero raw DB filename leaks, zero `use_container_width` deprecation warnings.
+6. **Full regression suite:** `.venv/bin/pytest -v` -> **`190 passed, 1 warning in 34.74s`** (`18/18` dashboard tests).
 
 ### Historical Phase 8 Iteration (v1.2.0, Superseded by v1.3.0 Above)
 1. **Strict `non_secret_config` validation & digest recomputation:** `_validate_run_metadata()` validates every config field against its exact expected value/type/range (`pipeline_version`, `min_cohort_size >= 10`, `research_query_id`, SNOMED/RxNorm/LOINC codes, `hba1c_unit`, float `hba1c_strict_threshold`, strict int `min_adult_age`, `pseudonym_algorithm`, `age_calculation_policy`) and recomputes `compute_config_fingerprint(cfg)` to verify equality with `config_fingerprint_sha256`.

@@ -1,4 +1,4 @@
-# ClinTrace — Data Quality & Normalization Rules
+# CohortProof — Data Quality & Normalization Rules
 
 > Status: Proposed from Phase 0 inspection. Exact affected-row counts will be populated automatically by the pipeline in Phases 1–2 and updated here after execution.
 

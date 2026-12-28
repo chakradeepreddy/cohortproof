@@ -1,4 +1,4 @@
-"""Command-line interface for ClinTrace (Phase 1: ingestion subcommand)."""
+"""Command-line interface for CohortProof (formerly ClinTrace; package `clintrace`)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ DEFAULT_NORMALIZATION_REPORT_PATH = DEFAULT_OUTPUT_DIR / "normalization_report.j
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="clintrace",
-        description="ClinTrace — Privacy-first Clinical Data Engineering Platform",
+        description="CohortProof — Privacy-first clinical data engineering, provenance, data quality, and research intelligence platform",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

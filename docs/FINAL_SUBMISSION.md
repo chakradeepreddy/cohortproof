@@ -1,4 +1,4 @@
-# ClinTrace — Final Submission Summary (Template)
+# CohortProof — Final Submission Summary (Template)
 
 > Status: Draft placeholder created in Phase 0. Will be completed in Phase 9 after all mandatory requirements, tests, and validations pass.
 
