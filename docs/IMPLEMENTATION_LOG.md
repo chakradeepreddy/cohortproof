@@ -397,3 +397,70 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - **Expanded tests (`tests/test_date_shift.py`, now 24 tests):** Added `test_existing_empty_and_non_empty_output_dirs_rejected`, `test_malformed_rows_and_empty_patient_id_rejected_without_residue`, and parameterized `test_unknown_child_patient_reference_rejected_in_all_modes` (`uniform`, `explicit`, `deterministic`). Preserved `test_documented_leap_day_age_boundary_edge_case` and calendar-age comparison untouched.
 - **Tests executed:** `.venv/bin/pytest -v` -> **125 passed, 1 warning in 19.89s**; `git diff --check` exit code `0`.
 
+---
+
+## Phase 8 — Data Provenance & Quality Ledger (2026-12-28)
+
+### Actions Taken
+- Inspected actual schemas of `ingestion_report.json`, `normalization_report.json`, `privacy_report.json`, `research_report.json`, and `clintrace/cli.py`.
+- Created `clintrace/provenance.py` (`LEDGER_SCHEMA_VERSION = "1.0.0"`) consolidating all 4 stage reports into one privacy-safe, schema-validated JSON ledger with 6 logical sections (`run_metadata`, `source_ingestion`, `normalization`, `privacy`, `research_verification`, `pipeline_integrity`):
+  - Streaming SHA-256 file hashing (1 MiB chunks) for all 4 source CSVs and optional `clintrace_clean.duckdb` output fingerprint.
+  - Deterministic source dataset fingerprint computed in canonical `TABLE_SCHEMAS` order.
+  - Deterministic config fingerprint computed exclusively from non-secret config values (refuses keys matching `secret`/`key`/`password`/`token`/`env`).
+  - Strict cross-stage reconciliation checks (`rows_read == rows_accepted + rows_rejected`, `normalization.rows_in == ingestion.rows_accepted`, etc.).
+  - Explicit `unavailable_metrics` and `free_text_values_removed_row_count: null` instead of fabricating values.
+  - Privacy classification fixed to `"pseudonymized"` (`is_anonymized: false`); omits `intermediate_diagnostics`, `primary_sql_count`, `independent_verification_count`, secret keys, `PT_` literals, and raw patient data.
+  - Handles missing, malformed, and failed stage reports cleanly with safe error categories (`MISSING_STAGE_REPORT`, `MALFORMED_STAGE_REPORT`, `STAGE_FAILED`, `RECONCILIATION_MISMATCH`).
+- Added `provenance` subcommand to `clintrace/cli.py` (minimal additive change; zero Phase 1–7 logic modified).
+- Created `tests/test_provenance.py` (6 comprehensive synthetic test functions covering all 14 required test scenarios using `tmp_path` fixtures only).
+- Generated `outputs/provenance_ledger.json` (`7,622` bytes) and audited it for sensitive data (zero secret key, zero `PT_`, zero `intermediate_diagnostics`, zero duplicate research counts, `is_anonymized: false`).
+
+### Files Created
+- `clintrace/provenance.py`
+- `tests/test_provenance.py`
+
+### Files Modified
+- `clintrace/cli.py`
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/TEST_REPORT.md`
+- `docs/PRIVACY_DESIGN.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **131 passed, 1 warning in 21.11s** (0 failed, 0 skipped).
+- `.venv/bin/python -m clintrace.cli provenance --input-dir coherent-clinical-data-csv --outputs-dir outputs --clean-db-path outputs/clintrace_clean.duckdb --ledger-path outputs/provenance_ledger.json`: **SUCCESS (schema v1.0.0)**.
+- `git diff --check`: exit code `0`.
+
+### Status
+- Phase 8 schema v1.3.0 complete (`privacy.table_reconciliation` preserved and independently validated). Prior Phase 8 iterations (`v1.0.0`, `v1.1.0`, `v1.2.0`) are historical and superseded by `v1.3.0` (`47/47` provenance, `172/172` total). No commits or pushes made. Waiting for independent review before Phase 9.
+
+### Phase 8 Privacy Table Reconciliation Fix (2026-12-28, Schema v1.3.0 — Current)
+1. **Preserved minimal `privacy.table_reconciliation`:** Added `table_reconciliation` to `ALLOWED_PRIVACY_FULL_KEYS` with exact 4-key record allowlist `ALLOWED_LEDGER_PRIVACY_RECONCILIATION_KEYS = {"norm_table", "norm_rows", "clean_rows", "matched"}` (zero column names, identifiers, patient data, or raw content). Ordered canonically across `norm_patients`, `norm_conditions`, `norm_medications`, `norm_observations`.
+2. **Independent validation in `_validate_privacy_section()`:** Enforces exactly 4 records, exact expected unique `norm_*` table names, strict non-negative int row counts, boolean `matched`, `matched=True` implies `norm_rows == clean_rows`, `norm_rows == normalization.rows_out` when normalization succeeded, and `norm_patients.clean_rows == patients_pseudonymized` (and `== ingestion.patients.rows_accepted` when ingestion succeeded).
+3. **Cross-stage failure edge case fixed:** Scoped cross-stage `norm_rows == norm_out_by_table[nt]` and `patients_pseudonymized == ing_acc_by_table["patients"]` checks inside `_validate_privacy_section()` to `norm_status == "SUCCESS"` / `ing_status == "SUCCESS"` so a ledger reporting `failed_stage = "normalization"` validates cleanly while every `SUCCESS` ledger enforces exact reconciliation across all 3 stages.
+4. **Tests added (`tests/test_provenance.py`, now `47` tests):** `test_privacy_table_reconciliation_preserved_and_tampering_rejected` tests removing a record, duplicating a table, unknown table, tampered `norm_rows` (vs `clean_rows` and vs `normalization.rows_out`), tampered `clean_rows`, `matched=False`, tampered patient count, extra `columns_removed` key, non-bool `matched`, and bool `norm_rows`.
+5. **Ledger regenerated & audited:** `outputs/provenance_ledger.json` (`8,211` bytes, schema **`1.3.0`**, `overall_status: SUCCESS`, `1,891,032` source rows, `1,249` rejected, `4` matched reconciliation records, logical artifact key `clean_database`, research result `66`, zero PII/pseudonyms/secrets/raw DB filenames/column lists/intermediate diagnostics).
+6. **Verification:** `.venv/bin/pytest -v` -> **`172 passed, 1 warning in 31.49s`** (`47/47` provenance); `git diff --check` exit code `0`.
+
+### Historical Phase 8 Iteration (v1.2.0, Superseded by v1.3.0 Above)
+1. **Strict `non_secret_config` validation & digest recomputation:** `_validate_run_metadata()` validates every config field against its exact expected value/type/range (`pipeline_version`, `min_cohort_size >= 10`, `research_query_id`, SNOMED/RxNorm/LOINC codes, `hba1c_unit`, float `hba1c_strict_threshold`, strict int `min_adult_age`, `pseudonym_algorithm`, `age_calculation_policy`) and recomputes `compute_config_fingerprint(cfg)` to verify equality with `config_fingerprint_sha256`.
+2. **Complete independent ledger reconciliation inside `validate_ledger()`:** Independently verifies per-file `rows_read == rows_accepted + rows_rejected`, `sum(rejection_counts_by_reason) == rows_rejected`, aggregate totals, conservation flags, and per-file SHA-256 recomputation against `source_dataset_fingerprint_sha256` on `SUCCESS`; verifies normalization `rows_in == rows_out + rows_rejected`, rejection-count sums, aggregate totals, and exact cross-stage `norm.rows_in == ing.rows_accepted`.
+3. **Privacy & research `SUCCESS` invariants + policy agreement:** Requires `duplicate_pseudonyms_found == 0`, all 5 privacy boolean flags `True`, `classification == "pseudonymized"`, `is_anonymized is False`, `patients_pseudonymized == ingested patients accepted`, all 4 `table_reconciliation` entries matched with unique valid `norm_*` table names, research `sql_validation_status == "PASSED"`, `independent_python_verification_status == "PASSED"`, `methods_agreed is True`, and exact agreement of `privacy.min_cohort_size_policy` and `research_verification.min_cohort_size` with `non_secret_config.min_cohort_size`.
+4. **Strict normalization `rules_audit` allowlist & dedup:** Defined `ALLOWED_NORMALIZATION_RULE_IDS` from the exact 19 rule IDs in `clintrace/normalization.py` (including conditional `MED_INVALID_STOP_NULLED`); rejects unknown rule IDs, duplicate rule IDs, and non-strict/negative/bool `affected_rows`.
+5. **Logical artifact label (no user-controlled filename):** Replaced `cdb.name` in `output_artifact_fingerprints_sha256` with fixed constant `CLEAN_DB_ARTIFACT_LABEL = "clean_database"` and bumped `LEDGER_SCHEMA_VERSION` from `"1.1.0"` to **`"1.2.0"`**.
+6. **Strict UTC-only timestamp:** `_is_valid_utc_iso()` requires `dt.tzinfo is not None` and `dt.utcoffset() == timedelta(0)` (rejects naive timestamps and non-UTC offsets like `+05:30` / `-05:00`).
+7. **Ledger regenerated & audited:** `outputs/provenance_ledger.json` (`7,614` bytes, schema **`1.2.0`**, `overall_status: SUCCESS`, `1,891,032` source rows, `1,249` rejected, logical artifact key `clean_database`, research result `66`, zero PII/pseudonyms/secrets/raw DB filenames/intermediate diagnostics).
+8. **Verification:** `.venv/bin/pytest -v` -> **`171 passed, 1 existing StarletteDeprecationWarning in 31.88s`** (earlier agent run: `31.52s`; exact `--collect-only` count: **`46/46`** in `tests/test_provenance.py`, **`171/171`** total); `git diff --check` exit code `0`.
+
+### Historical Phase 8 Iterations (Superseded by v1.2.0 Above)
+
+#### Iteration 1 — Initial Phase 8 (`v1.0.0`, superseded)
+- Built initial `clintrace/provenance.py`, `clintrace provenance`, and `tests/test_provenance.py` (6 tests; `131 passed, 1 warning in 21.11s`).
+
+#### Iteration 2 — Phase 8 Audit Corrections (`v1.0.0`, superseded)
+- Added required source/output checks when paths were supplied, removed `extra_non_secret_config`, added strict 4-table & cross-stage checks, and expanded `tests/test_provenance.py` to 12 tests (`137 passed, 1 warning in 23.09s`).
+
+#### Iteration 3 — Final Allowlist Hardening (`v1.1.0`, superseded)
+- Added `PARTIAL` status (CLI exit `2`), strict nested key allowlists (no reliance on forbidden-key blacklists), allowlisted anomaly/rejection/transformation codes, exact version/disclaimer checks, UUID/ISO-8601/`completed_stages`/`failed_stage` checks, and privacy-report type checks (`tests/test_provenance.py`: 24 tests; `149 passed, 1 warning in 25.00s`).
+

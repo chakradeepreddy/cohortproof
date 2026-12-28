@@ -15,6 +15,7 @@ from clintrace.privacy import (
     DEFAULT_PRIVACY_REPORT_PATH,
     run_privacy_engine,
 )
+from clintrace.provenance import DEFAULT_PROVENANCE_LEDGER_PATH, build_provenance_ledger
 from clintrace.research import DEFAULT_RESEARCH_REPORT_PATH, run_research_query
 
 DEFAULT_NORMALIZATION_REPORT_PATH = DEFAULT_OUTPUT_DIR / "normalization_report.json"
@@ -134,6 +135,35 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=8000,
         help="Port to bind.",
+    )
+
+    prov_cmd = subparsers.add_parser(
+        "provenance",
+        help="Phase 8: Build the privacy-safe Data Provenance & Quality Ledger JSON.",
+    )
+    prov_cmd.add_argument(
+        "--input-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of the four source CSVs for SHA-256 dataset fingerprinting.",
+    )
+    prov_cmd.add_argument(
+        "--outputs-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Directory containing stage JSON reports.",
+    )
+    prov_cmd.add_argument(
+        "--clean-db-path",
+        type=Path,
+        default=DEFAULT_CLEAN_DB_PATH,
+        help="Optional path to clintrace_clean.duckdb for output artifact fingerprinting.",
+    )
+    prov_cmd.add_argument(
+        "--ledger-path",
+        type=Path,
+        default=DEFAULT_PROVENANCE_LEDGER_PATH,
+        help="Output path for the provenance ledger JSON file.",
     )
     return parser
 
@@ -261,6 +291,46 @@ def main(argv: list[str] | None = None) -> int:
 
         uvicorn.run(app, host=args.host, port=args.port)
         return 0
+
+    if args.command == "provenance":
+        try:
+            ledger = build_provenance_ledger(
+                outputs_dir=args.outputs_dir,
+                input_dir=args.input_dir,
+                clean_db_path=args.clean_db_path,
+                ledger_path=args.ledger_path,
+            )
+        except Exception as exc:
+            print(f"[ERROR] Provenance ledger failed: {exc}", file=sys.stderr)
+            return 1
+
+        integrity = ledger["pipeline_integrity"]
+        status = integrity["overall_status"]
+        if status == "SUCCESS":
+            print(f"Provenance ledger status: SUCCESS — complete provenance (schema v{integrity['ledger_schema_version']})")
+        elif status == "PARTIAL":
+            missing_parts = []
+            if integrity["input_dataset_fingerprint_sha256"] is None:
+                missing_parts.append("source_dataset_fingerprint")
+            if not integrity["output_artifact_fingerprints_sha256"]:
+                missing_parts.append("clean_db_fingerprint")
+            print(
+                f"Provenance ledger status: PARTIAL — missing {', '.join(missing_parts)} "
+                f"(schema v{integrity['ledger_schema_version']})"
+            )
+        else:
+            print(f"Provenance ledger status: FAILED (schema v{integrity['ledger_schema_version']})")
+        print(f"Completed stages: {', '.join(integrity['completed_stages']) or 'none'}")
+        if integrity["failed_stage"]:
+            print(f"Failed stage: {integrity['failed_stage']} ({integrity['safe_error_category']})")
+        elif integrity["safe_error_category"]:
+            print(f"Reason: {integrity['safe_error_category']}")
+        print(f"Ledger written to: {args.ledger_path}")
+        if status == "SUCCESS":
+            return 0
+        if status == "PARTIAL":
+            return 2
+        return 1
 
     return 1
 

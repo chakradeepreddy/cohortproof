@@ -173,3 +173,43 @@ This document records actual AI assistance used during the hackathon, mistakes c
 - Added strict row-shape (`len(row) == len(header)`), duplicate-header, `TABLE_SCHEMAS` required-column, non-empty patient ID, and child-table patient FK checks across all 3 offset modes.
 - Verified `.venv/bin/pytest -v`: **125 passed, 1 warning in 19.89s**; `git diff --check` exit code `0`.
 
+---
+
+## Phase 8 — Data Provenance & Quality Ledger (2026-12-28)
+
+### What AI Was Used For
+- Inspecting actual stage JSON report schemas and implementing `clintrace/provenance.py`, the `provenance` CLI subcommand in `clintrace/cli.py`, and `tests/test_provenance.py`.
+
+### Design Choices & Honest Boundaries
+- Marked metrics not computed by existing stage reports explicitly as unavailable (`free_text_values_removed_row_count: null`, `unavailable_metrics` list) rather than fabricating numbers.
+- Used `"prefixed 128-bit truncated HMAC hex token"` instead of emitting a `PT_` literal in the ledger so naive pseudonym-token scans remain cleanly zero-match.
+- Explicitly documented that SHA-256 fingerprints verify byte identity/integrity only — never medical correctness.
+
+### Manually Verified
+- `.venv/bin/pytest -v`: **131 passed, 1 warning in 21.11s**.
+- Built and audited `outputs/provenance_ledger.json` (`7,622` bytes): zero secret key, zero `PT_`, zero `intermediate_diagnostics`, zero duplicate research counts, `classification: "pseudonymized"`, `is_anonymized: false`, exact reconciliation across all 4 tables (`1,891,032 -> 1,889,783 -> 66`).
+- `git diff --check`: exit code `0`.
+
+### Phase 8 Audit History (Superseded by v1.2.0 Below)
+- Initial implementation (`v1.0.0`): 6 provenance tests, `131 passed, 1 warning in 21.11s`.
+- First audit corrections (`v1.0.0`): fixed optional missing-source/output `SUCCESS`, removed `extra_non_secret_config`, added strict table-set & cross-stage checks; 12 provenance tests, `137 passed, 1 warning in 23.09s`.
+- Second audit hardening (`v1.1.0`): introduced `PARTIAL` status (CLI exit `2`), replaced blacklist reliance with strict nested key allowlists, restricted copied codes/strings, hardened privacy-report typing; 24 provenance tests, `149 passed, 1 warning in 25.00s`.
+
+### Phase 8 Independent Audit Hardening (2026-12-28, Schema v1.2.0 — Superseded by v1.3.0 Below)
+- **Six remaining gaps caught & fixed:**
+  1. `non_secret_config` values were only type-checked as scalars -> now validated against exact expected constants/ranges with `config_fingerprint_sha256` recomputed inside `validate_ledger()`.
+  2. Manually constructed ledgers could bypass arithmetic or cross-stage checks -> `validate_ledger()` now independently verifies per-file SHA-256 recomputation, ingestion/normalization arithmetic, aggregate totals, conservation flags, and cross-stage `norm.rows_in == ing.rows_accepted`.
+  3. Privacy/research `SUCCESS` invariants and cohort-size agreement across `run_metadata`, `privacy`, and `research_verification` are now strictly enforced in `validate_ledger()` (plus `table_reconciliation` uniqueness on `norm_*` tables).
+  4. Normalization `rules_audit` silently overwrote duplicate IDs and accepted unknown IDs -> now restricted to the exact 19 IDs verified in `clintrace/normalization.py` (including conditional `MED_INVALID_STOP_NULLED`), rejects duplicates, and requires strict non-negative int `affected_rows`.
+  5. User-controlled clean DB filename was copied into `output_artifact_fingerprints_sha256` -> replaced with fixed safe logical label `"clean_database"` and bumped schema version to **`1.2.0`**.
+  6. `generated_at_utc` accepted non-UTC timezone offsets -> now requires `dt.utcoffset() == timedelta(0)`.
+- **Test-assertion catch during run:** First full run (`170 passed, 1 failed`) showed the new per-file dataset-hash recomputation caught a missing `source_dataset_fingerprint_sha256` before the later `requires both` check. Updated test to assert both cases explicitly (missing aggregate digest with per-file hashes present, AND missing both).
+- Verified regenerated `outputs/provenance_ledger.json` (`7,614` bytes, schema `1.2.0`, `overall_status: SUCCESS`, `1,891,032` source rows, `1,249` rejected, artifact key `clean_database`, research result `66`, `AUDIT: CLEAN`).
+- Verified `.venv/bin/pytest -v`: **`171 passed, 1 existing StarletteDeprecationWarning in 31.88s`** (earlier agent run: `31.52s`; verified `--collect-only`: `46/46` in `tests/test_provenance.py`, `171/171` total); `git diff --check` exit code `0`.
+
+### Phase 8 Privacy Table Reconciliation Fix (2026-12-28, Schema v1.3.0 — Current)
+- **Single remaining audit gap resolved:** `_summarize_privacy()` validated `table_reconciliation` internally but dropped it from the ledger, preventing `_validate_privacy_section()` from independently verifying all 4 tables. Added minimal `privacy.table_reconciliation` (`{norm_table, norm_rows, clean_rows, matched}` only; zero column names/IDs/raw content), updated `ALLOWED_PRIVACY_FULL_KEYS`, added full independent validation in `_validate_privacy_section()`, and bumped schema version to **`1.3.0`**.
+- **Edge case caught by regression suite during run:** First v1.3.0 run (`171 passed, 1 failed`) showed `test_strict_table_set_and_cross_stage_reconciliation` failed because `_validate_privacy_section()` checked `norm_rows == normalization.rows_out` even when `normalization` was `FAILED`. Scoped the cross-stage checks inside `_validate_privacy_section()` to `norm_status == "SUCCESS"` / `ing_status == "SUCCESS"` so failed-stage ledgers validate cleanly while every `SUCCESS` ledger enforces exact 3-stage reconciliation.
+- Verified regenerated `outputs/provenance_ledger.json` (`8,211` bytes, schema `1.3.0`, `overall_status: SUCCESS`, `1,891,032` source rows, `1,249` rejected, `4` matched reconciliation records, artifact key `clean_database`, research result `66`, `AUDIT: CLEAN`).
+- Verified `.venv/bin/pytest -v`: **`172 passed, 1 warning in 31.49s`** (`47/47` provenance); `git diff --check` exit code `0`.
+
