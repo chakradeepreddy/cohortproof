@@ -38,3 +38,9 @@ htmlcov/
 .DS_Store
 .idea/
 .vscode/cli-test-output/
+
+# Local development files
+.vscode/
+
+# Generated CLI test outputs
+cli-test-output/
