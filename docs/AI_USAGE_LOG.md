@@ -147,3 +147,29 @@ This document records actual AI assistance used during the hackathon, mistakes c
 3. **Strengthened `test_d01`:** Added explicit forbidden-column assertions on all 4 clean tables and scanned every distinct value in every `VARCHAR` column of all 4 clean tables for every synthetic sensitive token and secret key.
 - Verified `.venv/bin/pytest -v`: **66 passed, 1 warning in 17.80s**; `git diff --check` exit code `0`.
 
+---
+
+## Phase 7 — Date-Shift Invariance Bonus (2026-12-28)
+
+### What AI Was Used For
+- Designing and implementing `clintrace/date_shift.py` (reusing `ISO_DATE_OR_TS_REGEX` and `TABLE_SCHEMAS`) and `tests/test_date_shift.py` (17 synthetic end-to-end tests).
+
+### Edge Cases / Limitations Identified Honestly
+- **Leap-day 18th-birthday mathematical caveat:** While calendar-day shifting strictly preserves `<`, `==`, and `>` across all dates for any valid offset, shifting a patient born on `Feb 29` (`2000-02-29`, event `2018-02-28`, age `17`) by `+1` day produces `2000-03-01` / `2018-03-01` (age `18`). Shifting by a 4-year leap cycle (`+1461` days) preserves exact alignment (age `17`). Both cases are explicitly tested and documented rather than hidden.
+- Real clinical CSVs were NOT read or copied in Phase 7 tests; validation used synthetic `tmp_path` fixtures only (per Phase 7 instructions).
+
+### Manually Verified
+- `.venv/bin/pytest -v`: **118 passed, 1 warning in 21.40s**.
+- `git diff --check`: exit code `0`.
+- Real CSV timestamps and byte sizes unchanged (`coherent-clinical-data-csv/`).
+
+### Phase 7 Audit Corrections (2026-12-28)
+- Investigated elapsed-day age thresholds (`6574`/`6575`) vs calendar-birthday `compute_age_years()`. Proved neither matches exact calendar-birthday age 18 for all Gregorian birthdates (e.g., 4-leap-day span = `6,574`, 5-leap-day span = `6,575`, century-skip 1900 = `6,573`). Kept calendar-birthday age unchanged and explicitly declined to claim universal invariance under arbitrary calendar-day shifts.
+- Hardened `clintrace/date_shift.py` with unknown/missing `patient_offsets` validation, non-empty `output_dir` overwrite protection, and atomic temp-dir staging with cleanup on error.
+- Verified `.venv/bin/pytest -v`: **120 passed, 1 warning in 20.07s**; `git diff --check` exit code `0`.
+
+### Phase 7 Final Safety Corrections (2026-12-28)
+- Replaced per-file move into an existing empty `output_dir` with rejecting any existing `output_dir` and promoting `.clintrace_shift_tmp_*` via a single `tmp_dir.rename(output_dir)`.
+- Added strict row-shape (`len(row) == len(header)`), duplicate-header, `TABLE_SCHEMAS` required-column, non-empty patient ID, and child-table patient FK checks across all 3 offset modes.
+- Verified `.venv/bin/pytest -v`: **125 passed, 1 warning in 19.89s**; `git diff --check` exit code `0`.
+

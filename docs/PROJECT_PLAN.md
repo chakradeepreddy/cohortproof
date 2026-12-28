@@ -37,7 +37,7 @@ Clean Analytical DuckDB Store (no direct identifiers)
 | Phase 4 | Research Query Engine | Completed (awaiting review) | Exact 5-CTE Metformin/T2D/HbA1c SQL query on clean DuckDB (`66` patients); independent pure-Python verification agrees; 22 edge-case tests pass. |
 | Phase 5 | Query API | Completed (awaiting review) | FastAPI aggregate endpoints (`/health`, `/privacy/policy`, `/research/metformin-hba1c`, `/aggregate/diagnoses`, `/aggregate/medications`, `/aggregate/labs`) with `< 10` suppression & unit safety. |
 | Phase 6 | Adversarial Testing | Completed (awaiting review) | 79 adversarial tests (incl. compound forbidden-column detection, header & mid-file UTF-8, full clean-DB schema/value PII scans, API attacks, failure/recovery); 101/101 total tests pass. |
-| Phase 7 | Differentiation | Pending | Data Provenance & Quality Ledger (JSON + summary) and optional Date-Shift Invariance bonus with automated test. |
+| Phase 7 | Differentiation (Date-Shift Bonus) | Completed with documented caveat (awaiting review) | Truly atomic single-rename date-shift harness (`clintrace/date_shift.py`) with strict row-shape & FK validation + 24 synthetic tests; honestly documents that calendar-birthday age is kept unchanged and cannot guarantee universal invariance under arbitrary non-4-year-cycle leap-day shifts; 125/125 total tests pass. |
 | Phase 8 | Dashboard | Pending | Streamlit + Plotly dashboard readable in < 2 minutes showing research answer, quality ledger, privacy & bad-input results, bonus. |
 | Phase 9 | Final Validation | Pending | Fresh venv test, one-command pipeline, alternate input folder test, zero hardcoded IDs/answers, zero PII leaks, final docs. |
 

@@ -339,3 +339,61 @@ This log records actual actions, decisions, issues, fixes, and test results chro
 - Added 35 parameterized unit tests (`test_d02`): **15** forbidden compound names (`patient_ssn`, `full_name`, `original_encounter_id`, `patient_email`, `driver_license_number`, `patient_birth_date`, `payer_identifier`, `PatientBirthDate`, `Contact-Phone`, etc.) and **20** legitimate clean columns (`patient_pseudo_id`, `age_at_first_metformin`, `generic_name`, etc.).
 - No production code modified. Full suite: **101 passed, 1 warning in 18.14s**; `git diff --check` exit code `0`.
 
+---
+
+## Phase 7 — Date-Shift Invariance Bonus (2026-12-28)
+
+### Actions Taken
+- Created `clintrace/date_shift.py` implementing a deterministic calendar date-shift harness across all four clinical CSVs (`patients.csv`: `BIRTHDATE`, `DEATHDATE`; `conditions.csv`: `START`, `STOP`; `medications.csv`: `START`, `STOP`; `observations.csv`: `DATE`).
+- Preserves literal `YYYY-MM-DD` calendar-day semantics using Python `datetime.date` + `timedelta(days=offset)` with exact timestamp suffix preservation (no timezone conversion), blank dates preserved verbatim, non-date columns preserved verbatim, and strict refusal to overwrite `input_dir`.
+- Supports uniform offsets, explicit per-patient maps, and deterministic SHA-256 per-patient offsets seeded by `(seed, patient_id)`.
+- Rejects non-integer/boolean offsets, impossible input dates, and Gregorian calendar overflows/underflows (`DateShiftError`).
+- Returns a PII-free `DateShiftReport` (zero patient IDs, zero pseudonyms).
+- Created `tests/test_date_shift.py` (**17 deterministic tests**) using **synthetic `tmp_path` fixtures only** (never reading/copying/modifying real CSVs, never hardcoding `66`):
+  - Year/month/leap-day boundaries, UTC `18:30:00Z`/`18:29:59Z` suffix preservation, zero-day shift, blank date preservation.
+  - Invalid offset (`bool`, `float`), impossible date (`2021-02-30`), Gregorian underflow/overflow, same-dir overwrite rejection.
+  - End-to-end pipeline comparison (`ingest -> normalize -> privatize -> research`) under uniform shifts (`0`, `+37`, `-37`, `+400`, `-400` days) asserting equality of qualifying patient count, SQL/Python verification agreement, and all intermediate diagnostics.
+  - Deterministic per-patient distinct offsets (`min=-500`, `max=500`, seeded SHA-256) proving byte-identical reproducibility across runs, verbatim preservation of non-date columns, exact same-day medication/observation chronology preservation (`s006`), and full research invariance.
+  - Documented leap-day 18th-birthday edge case (`2000-02-29` / `2018-02-28`): exact 4-year cycle (`+1461` days) preserves age `17`, whereas `+1` day shifts `Feb 29 -> Mar 1` and changes completed-year age `17 -> 18` (explicit mathematical caveat documented honestly).
+
+### Files Created
+- `clintrace/date_shift.py`
+- `tests/test_date_shift.py`
+
+### Files Modified
+- `docs/PROJECT_PLAN.md`
+- `docs/IMPLEMENTATION_LOG.md`
+- `docs/TEST_REPORT.md`
+- `docs/AI_USAGE_LOG.md`
+
+### Tests Executed
+- `.venv/bin/pytest -v`: **118 passed, 1 warning in 21.40s** (0 failed, 0 skipped).
+- `git diff --check`: exit code `0`.
+
+### Status
+- Phase 7 audit corrections complete. No commits or pushes made. Waiting for user review before Phase 8.
+
+### Phase 7 Audit Corrections (2026-12-28)
+1. **Task 1 — Age-eligibility mathematical investigation (no production change to `privacy.py` or `research.py`):**
+   - Verified `clintrace/research.py` filters on pre-derived `clean_patients.age_at_first_metformin >= 18`, computed in `clintrace/privacy.py:compute_age_years()` using exact calendar-birthday years.
+   - Proved no single fixed elapsed-day threshold matches exact calendar-birthday age 18 across all Gregorian birthdates:
+     - `2001-01-01 -> 2019-01-01` (4 leap days = `6,574` days): calendar=`True`, `>=6574`=`True`, `>=6575`=`False`
+     - `2002-05-10 -> 2020-05-09` (5 leap days = `6,574` days, 1 day before 18th birthday): calendar=`False`, `>=6574`=`True`, `>=6575`=`False`
+     - `2000-02-29 -> 2018-02-28` (`6,574` days): calendar=`False`; shifted `+1 day` (`2000-03-01 -> 2018-03-01`, still `6,574` days): calendar=`True`
+     - `2002-02-28 -> 2020-02-28` (`6,574` days): calendar=`True`; shifted `+1 day` (`2002-03-01 -> 2020-02-29`, still `6,574` days): calendar=`False`
+     - `1892-03-01 -> 1910-03-01` (century skip 1900, 3 leap days = `6,573` days): calendar=`True`, `>=6574`=`False`, `>=6575`=`False`
+   - **Decision:** Keep exact calendar-birthday age unchanged so the clinical/legal research definition is preserved. Do **not** claim universal invariance under arbitrary calendar-day offsets; temporal ordering (`obs_date > first_metformin_date`) is universally invariant, and 4-year leap-cycle shifts (`±1461` days, non-century) preserve exact leap-day birthday alignment.
+2. **Task 2 — Strengthened `clintrace/date_shift.py` safety:**
+   - Rejects unknown patient IDs in explicit `patient_offsets` (without leaking IDs).
+   - Rejects missing patient-offset mappings (without leaking IDs).
+   - Refuses to overwrite existing non-empty `output_dir` (and rejects non-directory `output_dir`).
+   - Writes into a temporary sibling directory (`.clintrace_shift_tmp_*`) and promotes only after all 4 CSVs succeed, cleaning up completely on any failure so no partial output dataset is ever left behind.
+3. **Tests added (`tests/test_date_shift.py`):** Preserved `test_documented_leap_day_age_boundary_edge_case` untouched; added `test_calendar_age_vs_elapsed_day_threshold_comparison` and `test_patient_offsets_safety_and_no_partial_outputs`.
+4. **Tests executed:** `.venv/bin/pytest -v` -> **120 passed, 1 warning in 20.07s**; `git diff --check` exit code `0`.
+
+### Phase 7 Final Safety Corrections (2026-12-28)
+- **Genuinely atomic output promotion (`clintrace/date_shift.py`):** Rejected `output_dir` whenever it already exists (empty, non-empty, or file), wrote all 4 CSVs into `.clintrace_shift_tmp_*`, and promoted via a single `tmp_dir.rename(output_dir)` call (cleaning up completely on any error).
+- **Strict row-shape & FK validation (`clintrace/date_shift.py`):** Reused `TABLE_SCHEMAS` to reject duplicate headers, missing required columns, malformed rows (too few or too many columns), empty/whitespace-only patient identifiers, and unknown child-table patient references across ALL three offset modes (`uniform`, `explicit`, `deterministic`), keeping error messages free of patient IDs and raw row contents.
+- **Expanded tests (`tests/test_date_shift.py`, now 24 tests):** Added `test_existing_empty_and_non_empty_output_dirs_rejected`, `test_malformed_rows_and_empty_patient_id_rejected_without_residue`, and parameterized `test_unknown_child_patient_reference_rejected_in_all_modes` (`uniform`, `explicit`, `deterministic`). Preserved `test_documented_leap_day_age_boundary_edge_case` and calendar-age comparison untouched.
+- **Tests executed:** `.venv/bin/pytest -v` -> **125 passed, 1 warning in 19.89s**; `git diff --check` exit code `0`.
+
