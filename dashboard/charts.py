@@ -35,13 +35,14 @@ PLOTLY_CHART_CONFIG: dict[str, Any] = {
 
 _BASE_LAYOUT: dict[str, Any] = {
     "font": {"family": "IBM Plex Sans, -apple-system, sans-serif", "color": PALETTE["ink"], "size": 12},
-    "paper_bgcolor": "rgba(0,0,0,0)",
+    "paper_bgcolor": "#FFFFFF",
     "plot_bgcolor": "#FFFFFF",
-    "margin": {"l": 16, "r": 28, "t": 44, "b": 34},
+    "margin": {"l": 18, "r": 32, "t": 54, "b": 42},
     "hoverlabel": {
         "bgcolor": PALETTE["navy_950"],
         "font": {"color": "#FFFFFF", "family": "IBM Plex Mono, monospace", "size": 12},
         "bordercolor": PALETTE["navy_800"],
+        "align": "left",
     },
 }
 
@@ -87,8 +88,10 @@ def build_ingestion_volume_chart(files: list[dict[str, Any]]) -> go.Figure | Non
             x=accepted,
             name="Accepted",
             orientation="h",
-            marker={"color": PALETTE["teal"], "line": {"width": 0}},
-            hovertemplate="%{y}: %{x:,} accepted<extra></extra>",
+            marker={"color": PALETTE["teal"], "cornerradius": 4, "line": {"width": 0}},
+            text=[f"{v:,}" for v in accepted],
+            textposition="auto",
+            hovertemplate="<b>%{y}</b><br>Accepted: %{x:,} rows<extra></extra>",
         )
     )
     fig.add_trace(
@@ -97,24 +100,49 @@ def build_ingestion_volume_chart(files: list[dict[str, Any]]) -> go.Figure | Non
             x=rejected,
             name="Rejected",
             orientation="h",
-            marker={"color": PALETTE["amber"], "line": {"width": 0}},
-            hovertemplate="%{y}: %{x:,} rejected<extra></extra>",
+            marker={"color": PALETTE["amber"], "cornerradius": 4, "line": {"width": 0}},
+            hovertemplate="<b>%{y}</b><br>Rejected: %{x:,} rows<extra></extra>",
         )
     )
     fig.update_layout(
         **_BASE_LAYOUT,
-        title={"text": "Ingestion Volume by Clinical Table", "font": {"size": 14, "color": PALETTE["navy_950"]}, "x": 0},
+        title={
+            "text": (
+                "Ingestion Volume by Clinical Table"
+                "<br><span style='font-size:11px;color:#64748B;font-weight:400;'>"
+                "Stacked accepted vs. rejected records per CSV table"
+                "</span>"
+            ),
+            "font": {"size": 14, "color": PALETTE["navy_950"]},
+            "x": 0,
+        },
         barmode="stack",
-        height=280,
+        bargap=0.34,
+        height=300,
         xaxis={
-            "gridcolor": "#EEF1F5",
+            "gridcolor": "#E4E8EF",
+            "griddash": "dot",
+            "linecolor": "#CBD5E1",
+            "showline": True,
             "zeroline": False,
             "tickformat": ",",
-            "title": "Records",
+            "title": {"text": "Records", "font": {"size": 11, "color": "#475569"}},
             "automargin": True,
         },
-        yaxis={"autorange": "reversed", "gridcolor": "rgba(0,0,0,0)", "automargin": True},
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
+        yaxis={
+            "autorange": "reversed",
+            "gridcolor": "rgba(0,0,0,0)",
+            "tickfont": {"size": 12, "color": PALETTE["ink_secondary"]},
+            "automargin": True,
+        },
+        legend={
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.03,
+            "xanchor": "right",
+            "x": 1,
+            "font": {"size": 11, "color": PALETTE["ink_secondary"]},
+        },
     )
     return fig
 
@@ -159,17 +187,18 @@ def build_quality_actions_chart(metrics: dict[str, Any]) -> go.Figure | None:
             y=labels,
             x=counts,
             orientation="h",
-            marker={"color": colors, "line": {"width": 0}},
+            marker={"color": colors, "cornerradius": 4, "line": {"width": 0}},
             text=[f"{c:,}" for c in counts],
             textposition="outside",
+            textfont={"size": 11, "color": PALETTE["ink_secondary"], "family": "IBM Plex Mono, monospace"},
             cliponaxis=False,
-            hovertemplate="%{y}: %{x:,} rows<extra></extra>",
+            hovertemplate="<b>%{y}</b><br>Affected: %{x:,} rows<extra></extra>",
         )
     )
     max_count = max(counts)
     # Pad the log10 upper bound so outside numeric annotations never clip on narrow widths.
-    log_upper = math.log10(max_count) + 1.05 if max_count > 0 else 1.0
-    layout = {**_BASE_LAYOUT, "margin": {"l": 16, "r": 88, "t": 54, "b": 42}}
+    log_upper = math.log10(max_count) + 1.08 if max_count > 0 else 1.0
+    layout = {**_BASE_LAYOUT, "margin": {"l": 18, "r": 92, "t": 58, "b": 44}}
 
     fig.update_layout(
         **layout,
@@ -177,22 +206,30 @@ def build_quality_actions_chart(metrics: dict[str, Any]) -> go.Figure | None:
             "text": (
                 "Normalization Actions & Quality Flags"
                 "<br><span style='font-size:11px;color:#64748B;font-weight:400;'>"
-                "Log₁₀ axis so small counts (e.g., 39–70) remain legible beside large mappings; labels show exact rows."
+                "Log₁₀ axis keeps small counts legible beside large mappings; labels show exact rows."
                 "</span>"
             ),
             "font": {"size": 14, "color": PALETTE["navy_950"]},
             "x": 0,
         },
-        height=max(320, 34 * len(labels) + 96),
+        bargap=0.32,
+        height=max(330, 34 * len(labels) + 102),
         xaxis={
             "type": "log",
             "range": [0, log_upper],
-            "gridcolor": "#EEF1F5",
+            "gridcolor": "#E4E8EF",
+            "griddash": "dot",
+            "linecolor": "#CBD5E1",
+            "showline": True,
             "zeroline": False,
-            "title": "Affected rows (log₁₀ scale)",
+            "title": {"text": "Affected rows (log₁₀ scale)", "font": {"size": 11, "color": "#475569"}},
             "automargin": True,
         },
-        yaxis={"gridcolor": "rgba(0,0,0,0)", "automargin": True},
+        yaxis={
+            "gridcolor": "rgba(0,0,0,0)",
+            "tickfont": {"size": 11.5, "color": PALETTE["ink_secondary"]},
+            "automargin": True,
+        },
     )
     return fig
 
@@ -232,25 +269,53 @@ def build_aggregate_bar_chart(
     if not labels:
         return None
 
+    bar_colors = [PALETTE["teal"] if i == 0 else PALETTE["navy_800"] for i in range(len(labels))]
     fig = go.Figure(
         go.Bar(
             y=labels,
             x=counts,
             orientation="h",
-            marker={"color": PALETTE["navy_800"], "line": {"width": 0}},
+            marker={"color": bar_colors, "cornerradius": 4, "line": {"width": 0}},
             text=[f"{c:,}" for c in counts],
             textposition="outside",
+            textfont={"size": 11, "color": PALETTE["ink_secondary"], "family": "IBM Plex Mono, monospace"},
             cliponaxis=False,
-            hovertemplate="%{y}: %{x:,} distinct patients<extra></extra>",
+            hovertemplate="<b>%{y}</b><br>Distinct patients: %{x:,}<extra></extra>",
         )
     )
-    layout = {**_BASE_LAYOUT, "margin": {"l": 16, "r": 72, "t": 44, "b": 34}}
+    max_cnt = max(counts)
+    layout = {**_BASE_LAYOUT, "margin": {"l": 18, "r": 76, "t": 54, "b": 38}}
     fig.update_layout(
         **layout,
-        title={"text": title, "font": {"size": 14, "color": PALETTE["navy_950"]}, "x": 0},
-        height=max(260, 32 * len(labels) + 80),
-        xaxis={"gridcolor": "#EEF1F5", "zeroline": False, "title": "Distinct patients (≥ threshold)", "automargin": True},
-        yaxis={"autorange": "reversed", "gridcolor": "rgba(0,0,0,0)", "automargin": True},
+        title={
+            "text": (
+                f"{title}"
+                "<br><span style='font-size:11px;color:#64748B;font-weight:400;'>"
+                "Top disclosed groups meeting minimum cohort suppression threshold; highest group highlighted in teal."
+                "</span>"
+            ),
+            "font": {"size": 14, "color": PALETTE["navy_950"]},
+            "x": 0,
+        },
+        bargap=0.34,
+        height=max(270, 33 * len(labels) + 92),
+        xaxis={
+            "range": [0, max_cnt * 1.18 if max_cnt > 0 else 1],
+            "gridcolor": "#E4E8EF",
+            "griddash": "dot",
+            "linecolor": "#CBD5E1",
+            "showline": True,
+            "zeroline": False,
+            "tickformat": ",",
+            "title": {"text": "Distinct patients (≥ threshold)", "font": {"size": 11, "color": "#475569"}},
+            "automargin": True,
+        },
+        yaxis={
+            "autorange": "reversed",
+            "gridcolor": "rgba(0,0,0,0)",
+            "tickfont": {"size": 11.5, "color": PALETTE["ink_secondary"]},
+            "automargin": True,
+        },
     )
     return fig
 
@@ -305,7 +370,7 @@ def build_lab_iqr_chart(rows: list[dict[str, Any]]) -> go.Figure | None:
             mode="markers",
             name="Median",
             marker={"color": PALETTE["navy_950"], "size": 9, "symbol": "diamond"},
-            hovertemplate="%{y}<br>Median: %{x}<extra></extra>",
+            hovertemplate="<b>%{y}</b><br>Median: %{x}<extra></extra>",
         )
     )
     means = [float(r["mean_value"]) if _is_finite_number(r.get("mean_value")) else None for r in plottable]
@@ -317,20 +382,45 @@ def build_lab_iqr_chart(rows: list[dict[str, Any]]) -> go.Figure | None:
                 mode="markers",
                 name="Mean",
                 marker={"color": "#FFFFFF", "size": 7, "line": {"color": PALETTE["navy_800"], "width": 2}},
-                hovertemplate="%{y}<br>Mean: %{x}<extra></extra>",
+                hovertemplate="<b>%{y}</b><br>Mean: %{x}<extra></extra>",
             )
         )
 
     fig.update_layout(
         **_BASE_LAYOUT,
         title={
-            "text": "Disclosed Lab Distributions — Robust IQR & Median (Raw Min/Max Omitted)",
+            "text": (
+                "Disclosed Lab Distributions — Robust IQR & Median"
+                "<br><span style='font-size:11px;color:#64748B;font-weight:400;'>"
+                "Raw min/max intentionally omitted; amber marks ambiguous/distinct unit flags."
+                "</span>"
+            ),
             "font": {"size": 14, "color": PALETTE["navy_950"]},
             "x": 0,
         },
-        height=max(270, 36 * len(plottable) + 86),
-        xaxis={"gridcolor": "#EEF1F5", "zeroline": False, "title": "Value (native/normalized unit — do not compare across units)", "automargin": True},
-        yaxis={"autorange": "reversed", "gridcolor": "rgba(0,0,0,0)", "automargin": True},
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
+        height=max(290, 38 * len(plottable) + 98),
+        xaxis={
+            "gridcolor": "#E4E8EF",
+            "griddash": "dot",
+            "linecolor": "#CBD5E1",
+            "showline": True,
+            "zeroline": False,
+            "title": {"text": "Value (native/normalized unit — do not compare across units)", "font": {"size": 11, "color": "#475569"}},
+            "automargin": True,
+        },
+        yaxis={
+            "autorange": "reversed",
+            "gridcolor": "rgba(0,0,0,0)",
+            "tickfont": {"size": 11.5, "color": PALETTE["ink_secondary"]},
+            "automargin": True,
+        },
+        legend={
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.03,
+            "xanchor": "right",
+            "x": 1,
+            "font": {"size": 11, "color": PALETTE["ink_secondary"]},
+        },
     )
     return fig

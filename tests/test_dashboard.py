@@ -985,3 +985,73 @@ def test_validators_reject_unhashable_json_enum_values_without_raising(
         ok, err = validate_public_sample_payload(case)
         assert ok is False
         assert isinstance(err, str) and len(err) > 0
+
+
+# --- Visual redesign asset & accessibility checks ---
+
+def test_local_svg_brand_assets_and_reduced_motion_css() -> None:
+    import xml.etree.ElementTree as ET
+    from dashboard.theme import CLINTRACE_CSS, LOGO_MARK_PATH, load_logo_svg
+
+    assert LOGO_MARK_PATH.exists()
+    for variant in ("mark", "light", "dark"):
+        svg = load_logo_svg(variant)
+        assert "<svg" in svg and "</svg>" in svg
+        svg_without_xmlns = svg.replace('xmlns="http://www.w3.org/2000/svg"', "")
+        assert "http://" not in svg_without_xmlns and "https://" not in svg_without_xmlns
+        assert "<image" not in svg.lower()
+        assert "viewBox=" in svg
+        # Parse cleanly as valid XML
+        root = ET.fromstring(svg)
+        assert root.tag.endswith("svg")
+        if variant in ("light", "dark"):
+            assert "Cohort" in svg and "Proof" in svg
+
+    assert "@keyframes ctFadeIn" in CLINTRACE_CSS
+    assert "@keyframes ctRiseIn" in CLINTRACE_CSS
+    assert "translateY(-2.5px)" in CLINTRACE_CSS
+    assert "@media (prefers-reduced-motion: reduce)" in CLINTRACE_CSS
+    assert "ct-card-kpi" in kpi_card_html("Metric", "42", "Sub", "teal")
+
+
+def test_overflow_prevention_header_clearance_and_chart_polish() -> None:
+    from dashboard.theme import CLINTRACE_CSS
+
+    # Proof card must use container-responsive wrapping without clipping overflow.
+    assert "container-type: inline-size;" in CLINTRACE_CSS
+    assert "minmax(0, 1fr)" in CLINTRACE_CSS
+    proof_block = CLINTRACE_CSS.split(".ct-proof-card {", 1)[1].split("}", 1)[0]
+    assert "overflow: hidden" not in proof_block
+
+    # Badges must wrap naturally inside narrow columns.
+    badge_block = CLINTRACE_CSS.split(".ct-badge {", 1)[1].split("}", 1)[0]
+    assert "white-space: normal" in badge_block
+    assert "overflow-wrap: anywhere" in badge_block
+
+    # Fixed Streamlit header must have clearance & opaque background so Deploy never overlaps cards.
+    assert "padding-top: 3.85rem !important;" in CLINTRACE_CSS
+    assert "header[data-testid=\"stHeader\"]" in CLINTRACE_CSS
+    assert "border-bottom: 1px solid var(--ct-border);" in CLINTRACE_CSS
+
+    # Responsive breakpoint rules for tablet / smaller laptop widths.
+    assert "@media (max-width: 1080px)" in CLINTRACE_CSS
+    assert "@media (max-width: 768px)" in CLINTRACE_CSS
+
+    # Charts use consistent rounded bars & subtle dotted gridlines without altering data.
+    vol = build_ingestion_volume_chart([
+        {"table_name": "patients", "rows_accepted": 100, "rows_rejected": 5}
+    ])
+    assert vol is not None
+    assert vol.data[0].marker.cornerradius == 4
+    assert vol.layout.xaxis.griddash == "dot"
+    assert vol.layout.paper_bgcolor == "#FFFFFF"
+
+    agg = build_aggregate_bar_chart(
+        [{"diagnosis_description": "Diabetes", "diagnosis_code": "44054006", "distinct_patient_count": 50}],
+        label_key="diagnosis_description",
+        secondary_key="diagnosis_code",
+        title="Test Diagnoses",
+    )
+    assert agg is not None
+    assert agg.data[0].marker.cornerradius == 4
+    assert agg.layout.xaxis.griddash == "dot"

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40" role="img" aria-label="CohortProof">
+  <rect x="1" y="1" width="38" height="38" rx="9" fill="#0B1220" stroke="#1E2F4D" stroke-width="1.5"/>
+  <path d="M11 26.5L18 19.5L23 23L29.5 13.5" fill="none" stroke="#14B8A6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24.8 13.5H29.5V18.2" fill="none" stroke="#5EEAD4" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="11" cy="26.5" r="2.9" fill="#94A3B8"/>
+  <circle cx="18" cy="19.5" r="2.9" fill="#FFFFFF"/>
+  <circle cx="23" cy="23" r="2.6" fill="#0D7C7B" stroke="#FFFFFF" stroke-width="1.2"/>
+  <circle cx="29.5" cy="13.5" r="2.9" fill="#2DD4BF"/>
+</svg>

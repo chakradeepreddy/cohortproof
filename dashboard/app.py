@@ -54,11 +54,13 @@ from dashboard.data_loader import (
 )
 from dashboard.theme import (
     CLINTRACE_CSS,
+    LOGO_MARK_PATH,
     badge_html,
     callout_html,
     esc,
     fingerprint_copy_component_html,
     kpi_card_html,
+    load_logo_svg,
     page_header_html,
     render_table_html,
     static_architecture_diagram_html,
@@ -321,12 +323,10 @@ def _render_sidebar(
     configured_url: str,
 ) -> tuple[str, bool, str, bool]:
     with st.sidebar:
+        logo_svg = load_logo_svg("dark")
         st.markdown(
             '<div class="ct-brand">'
-            '<div class="ct-brand-mark">'
-            '<span class="ct-brand-glyph">CP</span>'
-            '<span class="ct-brand-name">CohortProof</span>'
-            "</div>"
+            f'<div class="ct-brand-logo">{logo_svg}</div>'
             '<div class="ct-brand-sub">Clinical Provenance &amp; Research</div>'
             "</div>",
             unsafe_allow_html=True,
@@ -1345,6 +1345,7 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
 def main() -> None:
     st.set_page_config(
         page_title="CohortProof — Clinical Provenance & Research Platform",
+        page_icon=str(LOGO_MARK_PATH),
         layout="wide",
         initial_sidebar_state="expanded",
     )
