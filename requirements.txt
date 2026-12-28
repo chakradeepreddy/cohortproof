@@ -1,14 +1,12 @@
-# Core pipeline dependencies (Phases 1-4)
-duckdb>=1.0.0
-
-# Phase 5 Query API dependencies
-fastapi>=0.115.0
-uvicorn>=0.32.0
+# CohortProof full / Streamlit Community Cloud dependencies
+# Reuses exact pinned backend runtime dependencies without duplicating versions.
+-r requirements-api.txt
 
 # Phase 9 Dashboard dependencies
-streamlit>=1.40.0
-plotly>=5.24.0
+narwhals==2.31.0
+packaging==26.4
+plotly==7.3.0
+streamlit==1.69.0
 
-# Testing dependencies
-pytest>=8.0.0
-httpx>=0.27.0
+# Test tooling (local/CI)
+pytest==9.2.0

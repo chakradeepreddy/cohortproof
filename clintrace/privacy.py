@@ -474,10 +474,14 @@ def run_privacy_engine(
     clean_db_path: Path = DEFAULT_CLEAN_DB_PATH,
     key_path: Path = DEFAULT_KEY_PATH,
     report_path: Path | None = DEFAULT_PRIVACY_REPORT_PATH,
+    *,
+    secret_key: bytes | None = None,
 ) -> PrivacyReport:
     """Transform restricted `norm_*` tables into minimized pseudonymized `clean_*` tables.
 
     Opens `staging_db_path` strictly read-only and builds `clean_db_path` atomically.
+    When `secret_key` is supplied directly (bytes, >= 32 bytes), both the
+    `CLINTRACE_PSEUDO_KEY` environment variable and all key-file reads/writes are bypassed.
     """
     staging_db_path = Path(staging_db_path)
     clean_db_path = Path(clean_db_path)
@@ -487,7 +491,15 @@ def run_privacy_engine(
     started_at = datetime.now(timezone.utc)
     t0 = time.perf_counter()
 
-    key_bytes, key_source = load_or_create_secret_key(key_path=key_path)
+    if secret_key is not None:
+        if not isinstance(secret_key, (bytes, bytearray)):
+            raise ValueError("secret_key must be bytes or bytearray.")
+        if len(secret_key) < 32:
+            raise ValueError("secret_key must contain at least 32 bytes.")
+        key_bytes = bytes(secret_key)
+        key_source = "ephemeral_memory"
+    else:
+        key_bytes, key_source = load_or_create_secret_key(key_path=key_path)
 
     # Read restricted normalized data strictly READ-ONLY.
     stg_con = duckdb.connect(str(staging_db_path), read_only=True)

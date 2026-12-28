@@ -714,11 +714,163 @@ table.ct-table tr:hover td { background: #FAFBFB; }
   color: #FFFFFF;
   border: 1px solid var(--ct-navy);
   border-radius: 6px;
-  font-weight: 500;
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.stButton > button[kind="primary"]:hover {
+.stButton > button[kind="primary"]:hover:not(:disabled) {
   background-color: var(--ct-teal);
   border-color: var(--ct-teal);
+}
+
+/* Synthetic Demo Panel — visually distinct from reference dataset */
+.ct-demo-card {
+  background: var(--ct-surface);
+  border: 1px solid #CBD5E1;
+  border-top: 3px solid var(--ct-navy);
+  border-radius: 8px;
+  padding: 1.15rem 1.35rem;
+  margin-bottom: 0.75rem;
+  box-shadow: 0 2px 8px rgba(11, 18, 32, 0.045);
+}
+.ct-demo-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.45rem;
+}
+.ct-demo-title {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--ct-navy);
+  letter-spacing: -0.015em;
+}
+.ct-demo-desc {
+  font-size: 0.85rem;
+  color: var(--ct-ink-2);
+  line-height: 1.48;
+  margin: 0 0 0.55rem 0;
+}
+.ct-demo-result {
+  background: #F8FAFC;
+  border: 1px solid var(--ct-border);
+  border-left: 4px solid var(--ct-navy);
+  border-radius: 7px;
+  padding: 1.05rem 1.2rem;
+  margin-top: 0.65rem;
+  margin-bottom: 0.9rem;
+}
+.ct-demo-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+@media (max-width: 960px) {
+  .ct-demo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .ct-demo-grid { grid-template-columns: 1fr; }
+}
+.ct-demo-metric {
+  background: #FFFFFF;
+  border: 1px solid var(--ct-border);
+  border-radius: 6px;
+  padding: 0.65rem 0.8rem;
+}
+.ct-demo-metric-lbl {
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ct-muted);
+  font-weight: 600;
+}
+.ct-demo-metric-val {
+  font-family: var(--ct-font-mono);
+  font-size: 1.18rem;
+  font-weight: 600;
+  color: var(--ct-navy);
+  margin-top: 0.2rem;
+  font-variant-numeric: tabular-nums;
+}
+.ct-demo-metric-sub {
+  font-size: 0.72rem;
+  color: var(--ct-muted);
+  margin-top: 0.15rem;
+}
+
+/* Static Architecture Overview Diagram */
+.ct-arch-wrap {
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: 8px;
+  padding: 1.05rem 1.2rem 0.9rem 1.2rem;
+  margin-bottom: 1rem;
+}
+.ct-arch-note {
+  font-family: var(--ct-font-mono);
+  font-size: 0.69rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ct-muted);
+  margin-bottom: 0.75rem;
+}
+.ct-arch-flow {
+  display: flex;
+  align-items: stretch;
+  gap: 0.45rem;
+  overflow-x: auto;
+  padding-bottom: 0.2rem;
+}
+.ct-arch-step {
+  flex: 1 0 132px;
+  background: #F8FAFC;
+  border: 1px solid var(--ct-border);
+  border-top: 2px solid var(--ct-navy);
+  border-radius: 6px;
+  padding: 0.7rem 0.75rem;
+}
+.ct-arch-step-teal { border-top-color: var(--ct-teal); }
+.ct-arch-step-num {
+  font-family: var(--ct-font-mono);
+  font-size: 0.66rem;
+  color: var(--ct-teal);
+  font-weight: 600;
+}
+.ct-arch-step-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ct-ink);
+  margin: 0.18rem 0 0.22rem 0;
+}
+.ct-arch-step-sub {
+  font-size: 0.72rem;
+  color: var(--ct-muted);
+  line-height: 1.32;
+}
+.ct-arch-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748B;
+  font-family: var(--ct-font-mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+  flex-shrink: 0;
+  padding: 0 0.05rem;
+}
+
+/* Status freshness line */
+.ct-fresh-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--ct-muted);
+  margin: -0.45rem 0 0.85rem 0;
 }
 </style>
 """
@@ -887,6 +1039,36 @@ def callout_html(title: str, body: str, tone: str = "navy") -> str:
     return (
         f'<div class="ct-callout ct-callout-{safe_tone}">'
         f"<strong>{esc(title)}</strong> — {esc(body)}"
+        "</div>"
+    )
+
+
+def static_architecture_diagram_html() -> str:
+    """Render an explicitly labeled static architecture diagram (not live telemetry)."""
+    steps = [
+        ("01", "Source CSVs", "4 clinical tables (patients, conditions, meds, labs)", False),
+        ("02", "Ingestion", "Schema validation, FK checks, exact dedup", False),
+        ("03", "Normalization", "Calendar dates, RxNorm generics, unit safety", False),
+        ("04", "Privacy Engine", "HMAC-SHA256 tokens, ID & free-text removal", True),
+        ("05", "Research Query", "Parameterized SQL + Python cross-check", True),
+        ("06", "Provenance Ledger", "SHA-256 digests & table reconciliation", True),
+    ]
+    nodes: list[str] = []
+    for idx, (num, name, desc, teal) in enumerate(steps):
+        if idx > 0:
+            nodes.append('<div class="ct-arch-arrow" aria-hidden="true">→</div>')
+        cls = "ct-arch-step ct-arch-step-teal" if teal else "ct-arch-step"
+        nodes.append(
+            f'<div class="{cls}">'
+            f'<div class="ct-arch-step-num">{esc(num)}</div>'
+            f'<div class="ct-arch-step-name">{esc(name)}</div>'
+            f'<div class="ct-arch-step-sub">{esc(desc)}</div>'
+            "</div>"
+        )
+    return (
+        '<div class="ct-arch-wrap">'
+        '<div class="ct-arch-note">Architecture overview — static diagram, not live telemetry</div>'
+        f'<div class="ct-arch-flow">{"".join(nodes)}</div>'
         "</div>"
     )
 

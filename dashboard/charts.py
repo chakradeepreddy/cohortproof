@@ -1,4 +1,11 @@
-"""Meaningful, restrained Plotly visualizations for CohortProof."""
+"""Meaningful, restrained Plotly visualizations for CohortProof.
+
+Every chart consumes strictly validated public API payloads:
+- `build_ingestion_volume_chart()` <- `GET /provenance` -> `ingestion_summary.files`
+- `build_quality_actions_chart()` <- `GET /provenance` -> `normalization_summary.metrics`
+- `build_aggregate_bar_chart()` <- `GET /aggregate/diagnoses|medications` -> `results`
+- `build_lab_iqr_chart()` <- `GET /aggregate/labs` -> `results`
+"""
 
 from __future__ import annotations
 
@@ -39,14 +46,38 @@ _BASE_LAYOUT: dict[str, Any] = {
 }
 
 
+def _is_non_negative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_finite_number(value: Any) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        numeric = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+    return math.isfinite(numeric)
+
+
 def build_ingestion_volume_chart(files: list[dict[str, Any]]) -> go.Figure | None:
-    """Horizontal stacked bar chart of accepted vs rejected rows per CSV table."""
-    if not files:
+    """Horizontal stacked bar chart of accepted vs rejected rows from `/provenance`."""
+    if not isinstance(files, list) or not files:
         return None
-    names = [str(f.get("table_name", "")).title() for f in files]
-    accepted = [int(f.get("rows_accepted", 0)) for f in files]
-    rejected = [int(f.get("rows_rejected", 0)) for f in files]
-    if sum(accepted) + sum(rejected) == 0:
+    names: list[str] = []
+    accepted: list[int] = []
+    rejected: list[int] = []
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        r_acc = f.get("rows_accepted")
+        r_rej = f.get("rows_rejected")
+        if not _is_non_negative_int(r_acc) or not _is_non_negative_int(r_rej):
+            continue
+        names.append(str(f.get("table_name", "")).title())
+        accepted.append(r_acc)
+        rejected.append(r_rej)
+    if not names or (sum(accepted) + sum(rejected)) == 0:
         return None
 
     fig = go.Figure()
@@ -89,11 +120,12 @@ def build_ingestion_volume_chart(files: list[dict[str, Any]]) -> go.Figure | Non
 
 
 def build_quality_actions_chart(metrics: dict[str, Any]) -> go.Figure | None:
-    """Horizontal bar chart of normalization & data-quality actions with affected row counts."""
-    if not metrics:
+    """Horizontal bar chart of normalization & data-quality actions from `/provenance`."""
+    if not isinstance(metrics, dict) or not metrics:
         return None
 
-    sem = metrics.get("semantic_duplicate_variants_preserved") or {}
+    raw_sem = metrics.get("semantic_duplicate_variants_preserved")
+    sem = raw_sem if isinstance(raw_sem, dict) else {}
     items = [
         ("Exact code med mapping", metrics.get("medication_exact_code_mapped_rows")),
         ("Rule-cleaned med names", metrics.get("medication_rule_cleaned_rows")),
@@ -109,7 +141,7 @@ def build_quality_actions_chart(metrics: dict[str, Any]) -> go.Figure | None:
         ("Condition STOP nulled", metrics.get("invalid_condition_stop_nulled_rows")),
         ("Patient death date nulled", metrics.get("invalid_patient_deathdate_nulled_rows")),
     ]
-    non_zero = [(lbl, int(val)) for lbl, val in items if isinstance(val, int) and not isinstance(val, bool) and val > 0]
+    non_zero = [(lbl, val) for lbl, val in items if _is_non_negative_int(val) and val > 0]
     if not non_zero:
         return None
     non_zero.sort(key=lambda pair: pair[1])
@@ -173,13 +205,19 @@ def build_aggregate_bar_chart(
     title: str,
     max_items: int = 12,
 ) -> go.Figure | None:
-    """Clean horizontal bar chart of disclosed aggregate distinct-patient counts."""
-    if not rows:
+    """Clean horizontal bar chart of disclosed `/aggregate/*` distinct-patient counts."""
+    if not isinstance(rows, list) or not rows:
         return None
-    subset = rows[:max_items]
-    labels = []
-    counts = []
-    for r in subset:
+    if not _is_non_negative_int(max_items) or max_items == 0:
+        return None
+    labels: list[str] = []
+    counts: list[int] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        cnt = r.get("distinct_patient_count")
+        if not _is_non_negative_int(cnt):
+            continue
         base = str(r.get(label_key) or r.get(secondary_key or "", "Unmapped"))
         if len(base) > 42:
             base = base[:39] + "…"
@@ -188,7 +226,11 @@ def build_aggregate_bar_chart(
         else:
             label = base
         labels.append(label)
-        counts.append(int(r.get("distinct_patient_count", 0)))
+        counts.append(cnt)
+        if len(labels) >= max_items:
+            break
+    if not labels:
+        return None
 
     fig = go.Figure(
         go.Bar(
@@ -214,16 +256,28 @@ def build_aggregate_bar_chart(
 
 
 def build_lab_iqr_chart(rows: list[dict[str, Any]]) -> go.Figure | None:
-    """Plot robust P25–Median–P75 intervals and mean (never raw min/max) per lab/unit."""
-    plottable = [
-        r for r in rows
-        if all(isinstance(r.get(k), (int, float)) for k in ("p25_value", "median_value", "p75_value"))
-    ][:10]
+    """Plot robust P25–Median–P75 intervals and mean (never raw min/max) from `/aggregate/labs`."""
+    if not isinstance(rows, list) or not rows:
+        return None
+    plottable: list[dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        p25 = r.get("p25_value")
+        med = r.get("median_value")
+        p75 = r.get("p75_value")
+        if not (_is_finite_number(p25) and _is_finite_number(med) and _is_finite_number(p75)):
+            continue
+        if not (float(p25) <= float(med) <= float(p75)):
+            continue
+        plottable.append(r)
+        if len(plottable) >= 10:
+            break
     if not plottable:
         return None
 
     labels = [
-        f"{r.get('description', r.get('observation_code', ''))[:26]} ({r.get('normalized_unit') or 'no unit'})"
+        f"{str(r.get('description', r.get('observation_code', '')))[:26]} ({r.get('normalized_unit') or 'no unit'})"
         for r in plottable
     ]
     fig = go.Figure()
@@ -235,7 +289,7 @@ def build_lab_iqr_chart(rows: list[dict[str, Any]]) -> go.Figure | None:
         )
         fig.add_trace(
             go.Scatter(
-                x=[r["p25_value"], r["p75_value"]],
+                x=[float(r["p25_value"]), float(r["p75_value"])],
                 y=[labels[idx], labels[idx]],
                 mode="lines",
                 line={"color": color, "width": 7},
@@ -246,7 +300,7 @@ def build_lab_iqr_chart(rows: list[dict[str, Any]]) -> go.Figure | None:
         )
     fig.add_trace(
         go.Scatter(
-            x=[r["median_value"] for r in plottable],
+            x=[float(r["median_value"]) for r in plottable],
             y=labels,
             mode="markers",
             name="Median",
@@ -254,8 +308,8 @@ def build_lab_iqr_chart(rows: list[dict[str, Any]]) -> go.Figure | None:
             hovertemplate="%{y}<br>Median: %{x}<extra></extra>",
         )
     )
-    means = [r.get("mean_value") for r in plottable]
-    if any(isinstance(m, (int, float)) for m in means):
+    means = [float(r["mean_value"]) if _is_finite_number(r.get("mean_value")) else None for r in plottable]
+    if any(m is not None for m in means):
         fig.add_trace(
             go.Scatter(
                 x=means,

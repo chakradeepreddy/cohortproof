@@ -2,7 +2,7 @@
 
 > *Brand note:* Previously developed under the working name *ClinTrace*. Internal package (`clintrace/`), CLI (`python -m clintrace.cli`), DB filenames (`clintrace_staging.duckdb`, `clintrace_clean.duckdb`), and env vars remain unchanged for compatibility.
 
-> Status: Draft based on Phase 0 reconnaissance. Will be finalized as Phases 1–8 are implemented.
+> Status: Updated through Phase 10.2e (deployment readiness verified locally; cloud deployment not yet executed).
 
 ## Design Goals
 
@@ -51,16 +51,23 @@
 - **Independent verifier:** Pure-Python evaluator over minimal single-table SELECT extracts (no shared SQL CTEs). Raises error and exits non-zero if counts disagree.
 - **Output:** PII-free `outputs/research_report.json` with observational non-causal disclaimer and `< 10` suppression on diagnostic sub-counts.
 
-## Aggregate Query API Endpoints (Implemented in Phase 5)
+## Aggregate Query API Endpoints (Implemented in Phases 5 & 10.2c)
 
-- **Module:** `clintrace/api.py` (`python -m clintrace.cli serve --db-path outputs/clintrace_clean.duckdb --host 127.0.0.1 --port 8000`)
-- **Database mode:** Opens `outputs/clintrace_clean.duckdb` strictly `read_only=True` per request; validates clean schema at startup (rejects staging DBs).
+- **Modules:** `clintrace/api.py`, `clintrace/api_security.py` (`uvicorn clintrace.api:get_default_app --factory --host 127.0.0.1 --port 8000` or `python -m clintrace.cli serve ...`)
+- **Database mode:** Opens configured clean DuckDB (`CLINTRACE_CLEAN_DB_PATH`, default `outputs/clintrace_clean.duckdb`) strictly `read_only=True` per request; rejects symlinks, missing files, and staging DBs at startup.
+- **Public hardening (`clintrace/api_security.py`):** Bounded HMAC-hashed sliding-window rate limiter (non-evicting active quotas, overflow bucket, opt-in trusted proxy CIDRs + rightmost `X-Forwarded-For` entry), race-free DuckDB query timeouts (`con.interrupt()` + lock/event coordination), memory/thread bounds, and `spawn` child-process deadline isolation for `/research/metformin-hba1c`.
 - **Implemented endpoints:**
-  - `GET /health` — Service status, DB read-only mode, `is_anonymized: false`, `min_cohort_size: 10`.
-  - `GET /privacy/policy` — Pseudonymization vs anonymization note, omitted sensitive fields, cumulative-query/differencing risk summary.
-  - `GET /research/metformin-hba1c` — Executes `run_research_query()` dynamically against clean DB (no hardcoding); suppresses **every** final result `< min_cohort_size` (including `0`) with HTTP `403`; returns only the 8 public summary/verification fields (no `intermediate_diagnostics`, `primary_sql_count`, or `independent_verification_count`).
+  - `GET /health` — Service status, DB read-only mode, `is_anonymized: false`, `min_cohort_size: 10`; returns `503` on DB failure/timeout.
+  - `GET /privacy/policy` — Pseudonymization vs anonymization note, omitted sensitive fields, rate-limiting status, cumulative-query/differencing risk summary.
+  - `GET /provenance` — Loads `CLINTRACE_PROVENANCE_PATH` (default `outputs/provenance_ledger.json`, 2 MiB safety cap, symlink rejected), verifies via `validate_ledger()`, and returns **only** the explicitly allowlisted public schema (`serialize_public_provenance()`). Fails closed with `503` (`PROVENANCE_UNAVAILABLE`) or `500` (`PROVENANCE_INVALID`).
+  - `GET /research/metformin-hba1c` — Executes `run_research_query()` dynamically inside a killable `spawn` child process against clean DB; suppresses **every** final result `< min_cohort_size` (including `0`) with HTTP `403`; returns only the 8 public summary/verification fields (no `intermediate_diagnostics`, `primary_sql_count`, or `independent_verification_count`).
   - `GET /aggregate/diagnoses` — Aggregate diagnosis counts (`code`, `search`, `limit`); HTTP `403` `COHORT_SUPPRESSED` for targeted `< 10`; SQL `HAVING` omits `< 10` groups (zero metadata or `suppressed_groups` count leaked).
   - `GET /aggregate/medications` — Aggregate medication counts (`code`, `generic_name`, `search`, `limit`); HTTP `403` for targeted `< 10`; SQL `HAVING` omits `< 10` groups.
   - `GET /aggregate/labs` — Unit-safe lab summaries (`code`, `unit`, `gt`, `lt`, `limit`) returning `p25`/`median`/`p75`/`mean` (raw `min`/`max` omitted); SQL `HAVING` omits `< 10` groups; unit separation & generic warnings for `AMBIGUOUS_UNIT_LABEL` and `DISTINCT_CLINICAL_DEFINITION`.
-- *(Planned for Phase 7: `GET /provenance`.)*
+  - `POST /demo/run-sample-pipeline` — Strictly rejects query parameters, file uploads, and non-empty request bodies via bounded streaming check; executes `clintrace/sample_demo.py` (fixed synthetic 4-CSV cohort, ephemeral in-memory key, isolated `spawn` child process with hard SIGTERM→SIGKILL+reap) via `run_in_threadpool()`, returning an explicitly allowlisted public summary (`serialize_public_sample_result()`).
+
+## Deployment Artifact Retrieval & API-Only Frontend (Phases 10.2b & 10.2d)
+
+- **Artifact downloader (`scripts/fetch_artifacts.py`):** Retrieves `clintrace_clean.duckdb` and `provenance_ledger.json` from a separate private GitHub repository using HTTPS-only `api.github.com`, fine-grained read-only PAT, redirect host allowlisting, `O_NOFOLLOW | O_EXCL` staging files, streaming SHA-256 verification (`hmac.compare_digest`), `0o444` mode, sanitized exceptions, and rollback-safe sequential `os.replace()` promotion with recovery backup preservation.
+- **Dashboard (`dashboard/app.py`, `dashboard/data_loader.py`, `dashboard/charts.py`, `dashboard/theme.py`):** Connects **exclusively** to FastAPI endpoints (`CLINTRACE_API_URL` env → `st.secrets` → `http://127.0.0.1:8000`) with zero direct DuckDB, local ledger, or secret dependency. Enforces exact nested allowlists on `/provenance` and `/demo/run-sample-pipeline` responses (with `isinstance(v, str)` guards before enum checks and `OverflowError`-safe finite-number validation), defensive chart validation (`P25 <= median <= P75`, non-negative ints, no bools/NaN/Inf), and neutral `API SNAPSHOT` freshness labeling.
 

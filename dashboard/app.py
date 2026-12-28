@@ -1,16 +1,26 @@
 """CohortProof — Clinical Research Intelligence Dashboard (Streamlit).
 
-Connects exclusively to:
-- Validated provenance ledger JSON (`outputs/provenance_ledger.json`, schema v1.3.0)
-- Live aggregate-only FastAPI backend (`CLINTRACE_API_URL`, default http://127.0.0.1:8000)
+Connects exclusively to the aggregate-only FastAPI backend (`CLINTRACE_API_URL`,
+resolved from environment variable -> Streamlit secret -> `http://127.0.0.1:8000`).
 
-Never hardcodes real-data metrics, never reads restricted CSVs/staging DBs/keys,
-never silently substitutes fake fallback data, and never exposes patient-level rows.
+Endpoints consumed:
+- `GET /health`
+- `GET /privacy/policy`
+- `GET /research/metformin-hba1c`
+- `GET /provenance`
+- `GET /aggregate/diagnoses`
+- `GET /aggregate/medications`
+- `GET /aggregate/labs`
+- `POST /demo/run-sample-pipeline` (empty request body, synthetic dataset only)
+
+Never accesses DuckDB directly, never reads local CSVs/staging/clean DBs/ledger
+files/secrets, never hardcodes real-data metrics, and never exposes patient-level data.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,7 +32,6 @@ if _PROJECT_ROOT not in sys.path:
 
 import streamlit as st
 
-from clintrace.provenance import DEFAULT_PROVENANCE_LEDGER_PATH
 from dashboard.charts import (
     PLOTLY_CHART_CONFIG,
     build_aggregate_bar_chart,
@@ -31,14 +40,16 @@ from dashboard.charts import (
     build_quality_actions_chart,
 )
 from dashboard.data_loader import (
-    DEFAULT_API_BASE_URL,
     ApiResult,
-    ClinTraceApiClient,
+    CohortProofApiClient,
     DashboardSnapshot,
-    LedgerLoadResult,
     format_int,
-    friendly_ledger_label,
+    friendly_backend_mode,
+    friendly_config_source_label,
     load_dashboard_snapshot,
+    normalize_api_base_url,
+    provenance_overall_status,
+    resolve_api_base_url,
     safe_get,
 )
 from dashboard.theme import (
@@ -50,6 +61,7 @@ from dashboard.theme import (
     kpi_card_html,
     page_header_html,
     render_table_html,
+    static_architecture_diagram_html,
     status_tone,
     verification_chain_html,
 )
@@ -82,12 +94,65 @@ STAGE_DESCRIPTIONS: dict[str, tuple[str, str]] = {
     ),
 }
 
-LEDGER_SECTION_BY_STAGE = {
-    "ingestion": "source_ingestion",
-    "normalization": "normalization",
-    "privacy": "privacy",
+PROVENANCE_SECTION_BY_STAGE = {
+    "ingestion": "ingestion_summary",
+    "normalization": "normalization_summary",
+    "privacy": "privacy_summary",
     "research": "research_verification",
 }
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_snapshot(api_base_url: str, api_source: str, cache_nonce: int) -> DashboardSnapshot:
+    # `cache_nonce` is part of the cache key so manual refreshes and completed demo
+    # runs deterministically bypass the 60s cache window without dropping caching overall.
+    _ = cache_nonce
+    return load_dashboard_snapshot(api_base_url=api_base_url, api_source=api_source)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _cached_aggregate_diagnoses(
+    api_base_url: str,
+    code: str,
+    search: str,
+    limit: int,
+    cache_nonce: int,
+) -> ApiResult:
+    _ = cache_nonce
+    return CohortProofApiClient(api_base_url).get_diagnoses(code=code, search=search, limit=limit)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _cached_aggregate_medications(
+    api_base_url: str,
+    code: str,
+    search: str,
+    limit: int,
+    cache_nonce: int,
+) -> ApiResult:
+    _ = cache_nonce
+    return CohortProofApiClient(api_base_url).get_medications(code=code, search=search, limit=limit)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _cached_aggregate_labs(
+    api_base_url: str,
+    code: str,
+    unit: str,
+    gt: float | None,
+    limit: int,
+    cache_nonce: int,
+) -> ApiResult:
+    _ = cache_nonce
+    return CohortProofApiClient(api_base_url).get_labs(code=code, unit=unit, gt=gt, limit=limit)
+
+
+def _invalidate_api_cache() -> None:
+    st.session_state["ct_cache_nonce"] = int(st.session_state.get("ct_cache_nonce", 0)) + 1
+    _cached_snapshot.clear()
+    _cached_aggregate_diagnoses.clear()
+    _cached_aggregate_medications.clear()
+    _cached_aggregate_labs.clear()
 
 
 def _stage_css_class(status: str) -> str:
@@ -101,8 +166,8 @@ def _stage_css_class(status: str) -> str:
     return "ct-stage-na"
 
 
-def _stage_summary_lines(stage: str, ledger_data: dict[str, Any]) -> str:
-    sec = safe_get(ledger_data, LEDGER_SECTION_BY_STAGE[stage], default={})
+def _stage_summary_lines(stage: str, prov_data: dict[str, Any]) -> str:
+    sec = safe_get(prov_data, PROVENANCE_SECTION_BY_STAGE[stage], default={})
     if stage == "ingestion":
         return (
             f"Read: {format_int(sec.get('total_rows_read'))}<br>"
@@ -133,37 +198,24 @@ def _stage_summary_lines(stage: str, ledger_data: dict[str, Any]) -> str:
     )
 
 
-def _render_pipeline_strip(ledger: LedgerLoadResult) -> None:
-    cards = []
-    for stage in ("ingestion", "normalization", "privacy", "research"):
-        kicker, _ = STAGE_DESCRIPTIONS[stage]
-        if not ledger.is_available or ledger.data is None:
-            st_val = "UNAVAILABLE"
-            metric_html = "No validated ledger evidence"
-        else:
-            st_val = str(safe_get(ledger.data, LEDGER_SECTION_BY_STAGE[stage], "stage_status", default="UNAVAILABLE"))
-            metric_html = _stage_summary_lines(stage, ledger.data)
-        cards.append(
-            f'<div class="ct-stage {_stage_css_class(st_val)}">'
-            f'<div class="ct-stage-num">{esc(kicker)}</div>'
-            f'<div class="ct-stage-title">{esc(stage.title())}</div>'
-            f'{badge_html(st_val, status_tone(st_val))}'
-            f'<div class="ct-stage-metric">{metric_html}</div>'
-            "</div>"
-        )
-    st.markdown(f'<div class="ct-pipeline-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
+def _backend_status_label(health: ApiResult) -> tuple[str, str, str]:
+    """Return `(short_label, dot_hex, badge_tone)` for the active backend state."""
+    if health.status == "OK":
+        return "ONLINE", "#2DD4BF", "teal"
+    if health.status == "INVALID_CONFIG":
+        return "CONFIG ERROR", "#EF4444", "red"
+    if health.is_cold_start_hint:
+        return "WAKING UP", "#F59E0B", "amber"
+    if health.status == "TIMEOUT":
+        return "TIMEOUT", "#F59E0B", "amber"
+    if health.status == "RATE_LIMITED":
+        return "RATE LIMITED", "#F59E0B", "amber"
+    if health.status == "UNAVAILABLE":
+        return "OFFLINE", "#F59E0B", "amber"
+    return "ERROR", "#EF4444", "red"
 
 
-def _render_unavailable_ledger_banner(ledger: LedgerLoadResult) -> None:
-    tone = "red" if ledger.status == "INVALID" else "amber"
-    title = "Provenance ledger invalid" if ledger.status == "INVALID" else "Provenance ledger unavailable"
-    st.markdown(
-        callout_html(title, ledger.error_message or "No ledger file loaded.", tone=tone),
-        unsafe_allow_html=True,
-    )
-
-
-def _render_unavailable_api_banner(api_result: ApiResult, context: str) -> None:
+def _render_api_banner(api_result: ApiResult, context: str) -> None:
     if api_result.status == "SUPPRESSED":
         st.markdown(
             callout_html(
@@ -182,22 +234,92 @@ def _render_unavailable_api_banner(api_result: ApiResult, context: str) -> None:
             ),
             unsafe_allow_html=True,
         )
+    elif api_result.status == "RATE_LIMITED":
+        st.markdown(
+            callout_html(
+                f"{context} rate limited (HTTP 429)",
+                api_result.error_message or "Too many requests. Wait briefly and retry.",
+                tone="amber",
+            ),
+            unsafe_allow_html=True,
+        )
+    elif api_result.status == "BUSY":
+        st.markdown(
+            callout_html(
+                f"{context} busy (HTTP 409)",
+                api_result.error_message or "Another run is already active. Please retry shortly.",
+                tone="amber",
+            ),
+            unsafe_allow_html=True,
+        )
+    elif api_result.status == "INVALID_CONFIG":
+        st.markdown(
+            callout_html(
+                "Backend configuration invalid",
+                api_result.error_message or "Set a valid http:// or https:// URL in Connection Settings.",
+                tone="red",
+            ),
+            unsafe_allow_html=True,
+        )
+    elif api_result.status == "TIMEOUT":
+        title = f"{context} waking up / timed out" if api_result.is_cold_start_hint else f"{context} timed out"
+        st.markdown(
+            callout_html(
+                title,
+                api_result.error_message or "The backend did not respond before the deadline.",
+                tone="amber",
+            ),
+            unsafe_allow_html=True,
+        )
+    elif api_result.is_cold_start_hint:
+        st.markdown(
+            callout_html(
+                f"{context} waking up or unreachable",
+                api_result.error_message or "Free-tier backends may take a moment to resume. Click Retry Connection.",
+                tone="amber",
+            ),
+            unsafe_allow_html=True,
+        )
     else:
         st.markdown(
             callout_html(
                 f"{context} unavailable",
-                api_result.error_message or "Start the FastAPI server and click Refresh Live Data.",
+                api_result.error_message or "Unable to reach the CohortProof API. Click Retry Connection.",
                 tone="red" if api_result.status == "ERROR" else "amber",
             ),
             unsafe_allow_html=True,
         )
 
 
+def _render_pipeline_strip(prov: ApiResult) -> None:
+    prov_ok = prov.status == "OK" and isinstance(prov.data, dict)
+    prov_data = prov.data if prov_ok else {}
+    cards = []
+    for stage in ("ingestion", "normalization", "privacy", "research"):
+        kicker, _ = STAGE_DESCRIPTIONS[stage]
+        if not prov_ok or prov_data is None:
+            st_val = "UNAVAILABLE"
+            metric_html = "No validated /provenance evidence"
+        else:
+            st_val = str(safe_get(prov_data, PROVENANCE_SECTION_BY_STAGE[stage], "stage_status", default="UNAVAILABLE"))
+            metric_html = _stage_summary_lines(stage, prov_data)
+        cards.append(
+            f'<div class="ct-stage {_stage_css_class(st_val)}">'
+            f'<div class="ct-stage-num">{esc(kicker)}</div>'
+            f'<div class="ct-stage-title">{esc(stage.title())}</div>'
+            f'{badge_html(st_val, status_tone(st_val))}'
+            f'<div class="ct-stage-metric">{metric_html}</div>'
+            "</div>"
+        )
+    st.markdown(f'<div class="ct-pipeline-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
 def _render_sidebar(
     snapshot: DashboardSnapshot,
-    ledger_path: str,
-    api_url: str,
-) -> tuple[str, bool, str, str]:
+    active_url: str,
+    active_source: str,
+    configured_url: str,
+) -> tuple[str, bool, str, bool]:
     with st.sidebar:
         st.markdown(
             '<div class="ct-brand">'
@@ -217,44 +339,51 @@ def _render_sidebar(
             key="ct_nav_page",
         )
 
-        st.markdown('<div class="ct-nav-label">Live Sources</div>', unsafe_allow_html=True)
-        ledger_color = "#2DD4BF" if snapshot.ledger.overall_status == "SUCCESS" else (
-            "#F59E0B" if snapshot.ledger.overall_status == "PARTIAL" else "#EF4444"
+        st.markdown('<div class="ct-nav-label">Live Backend</div>', unsafe_allow_html=True)
+        prov_status = provenance_overall_status(snapshot.provenance)
+        prov_color = (
+            "#2DD4BF" if prov_status == "SUCCESS"
+            else ("#F59E0B" if prov_status == "PARTIAL" else "#EF4444")
         )
-        api_color = "#2DD4BF" if snapshot.health.status == "OK" else "#F59E0B"
+        api_lbl, api_color, _ = _backend_status_label(snapshot.health)
         st.markdown(
             '<div style="padding:0.25rem 0.25rem 0.65rem 0.25rem;">'
-            f'<div class="ct-side-row"><span><span class="ct-side-dot" style="background:{ledger_color}"></span>Ledger</span>'
-            f'<span class="ct-mono">{esc(snapshot.ledger.overall_status)}</span></div>'
             f'<div class="ct-side-row"><span><span class="ct-side-dot" style="background:{api_color}"></span>Query API</span>'
-            f'<span class="ct-mono">{esc("ONLINE" if snapshot.health.status == "OK" else "OFFLINE")}</span></div>'
+            f'<span class="ct-mono">{esc(api_lbl)}</span></div>'
+            f'<div class="ct-side-row"><span><span class="ct-side-dot" style="background:{prov_color}"></span>Provenance</span>'
+            f'<span class="ct-mono">{esc(prov_status)}</span></div>'
+            f'<div class="ct-side-row"><span>Mode</span>'
+            f'<span class="ct-mono">{esc(snapshot.backend_mode)}</span></div>'
             "</div>",
             unsafe_allow_html=True,
         )
 
-        refresh_clicked = st.button("Refresh Live Data", key="ct_refresh_btn")
+        btn_label = "Refresh Live Data" if snapshot.health.status == "OK" else "Retry Connection"
+        refresh_clicked = st.button(btn_label, key="ct_refresh_btn")
 
+        reset_clicked = False
+        new_custom_url = ""
         with st.expander("Connection Settings", expanded=False):
-            new_api_url = st.text_input("FastAPI Base URL", value=api_url, key="ct_api_url")
-            ledger_label = friendly_ledger_label(ledger_path)
             st.markdown(
-                f'<div style="font-size:0.76rem;color:#CBD5E1;margin:0.35rem 0 0.2rem 0;">'
-                f'<strong>Ledger source:</strong> {esc(ledger_label)}'
+                f'<div style="font-size:0.75rem;color:#CBD5E1;margin-bottom:0.45rem;">'
+                f'<strong>Source:</strong> {esc(friendly_config_source_label(active_source))}<br>'
+                f'<strong>Mode:</strong> {esc(friendly_backend_mode(active_url))}'
                 "</div>",
                 unsafe_allow_html=True,
             )
-            override_input = st.text_input(
-                "Custom ledger path (optional)",
-                value="",
-                placeholder="Leave blank for project ledger",
-                key="ct_ledger_override",
+            new_custom_url = st.text_input(
+                "Override API URL (optional)",
+                value=st.session_state.get("ct_custom_api_url", ""),
+                placeholder=configured_url or "https://your-backend.example.com",
+                key="ct_custom_api_url_input",
             )
-            new_ledger_path = override_input.strip() if override_input.strip() else ledger_path
+            if st.session_state.get("ct_custom_api_url"):
+                reset_clicked = st.button("Reset to configured URL", key="ct_reset_api_url")
 
-        version = safe_get(snapshot.ledger.data, "run_metadata", "pipeline_version") or safe_get(
+        version = safe_get(snapshot.provenance.data, "pipeline_version") or safe_get(
             snapshot.health.data, "pipeline_version", default="—"
         )
-        schema_ver = safe_get(snapshot.ledger.data, "pipeline_integrity", "ledger_schema_version", default="—")
+        schema_ver = safe_get(snapshot.provenance.data, "schema_version", default="—")
         st.markdown(
             '<div class="ct-side-footer">'
             f'Pipeline <span class="ct-mono">v{esc(version)}</span> · '
@@ -264,23 +393,164 @@ def _render_sidebar(
             "</div>",
             unsafe_allow_html=True,
         )
-    return page, refresh_clicked, new_ledger_path, new_api_url
+    return page, refresh_clicked, new_custom_url.strip(), reset_clicked
+
+
+def _render_demo_section(snapshot: DashboardSnapshot) -> None:
+    """Controlled live synthetic pipeline demo invoking `POST /demo/run-sample-pipeline`."""
+    st.markdown('<div class="ct-section-label">Interactive Pipeline Verification</div>', unsafe_allow_html=True)
+    is_running = bool(st.session_state.get("ct_demo_running", False))
+    api_ready = snapshot.health.status == "OK"
+
+    st.markdown(
+        '<div class="ct-demo-card">'
+        '<div class="ct-demo-header">'
+        '<span class="ct-demo-title">Run Synthetic Pipeline Demo</span>'
+        f'{badge_html("ISOLATED CHILD PROCESS · NO UPLOADS", "slate")}'
+        "</div>"
+        '<p class="ct-demo-desc">'
+        "Executes a fixed, fictional four-CSV dataset through all five real CohortProof stages "
+        "(ingestion, normalization, HMAC-SHA256 privacy minimization with an ephemeral in-memory key, "
+        "SQL + Python research verification, and provenance ledger generation). "
+        "This never modifies the reference database, never accepts arbitrary uploads or SQL, and contains no real patient data."
+        "</p>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+    col_btn, col_info = st.columns([1.0, 2.2])
+    with col_btn:
+        trigger_clicked = st.button(
+            "Running synthetic pipeline…" if is_running else "Run Synthetic Pipeline Demo",
+            key="ct_run_demo_btn",
+            type="primary",
+            disabled=(is_running or not api_ready),
+        )
+    with col_info:
+        if not api_ready:
+            st.markdown(
+                '<div style="font-size:0.80rem;color:#64748B;padding-top:0.5rem;">'
+                "Connect to the backend API first to run the live synthetic demonstration."
+                "</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                '<div style="font-size:0.80rem;color:#64748B;padding-top:0.5rem;">'
+                "Fixed synthetic cohort · Ephemeral key · Empty POST payload · Isolated from reference result."
+                "</div>",
+                unsafe_allow_html=True,
+            )
+
+    if trigger_clicked and api_ready and not is_running:
+        st.session_state["ct_demo_running"] = True
+        st.session_state["ct_demo_error"] = None
+        try:
+            with st.spinner("Executing all five CohortProof stages on the fixed synthetic cohort…"):
+                demo_res = CohortProofApiClient(snapshot.api_base_url).run_sample_demo()
+            if demo_res.status == "OK" and demo_res.data:
+                st.session_state["ct_demo_result"] = demo_res.data
+                st.session_state["ct_demo_error"] = None
+                _invalidate_api_cache()
+                st.rerun()
+            else:
+                st.session_state["ct_demo_error"] = demo_res
+        finally:
+            st.session_state["ct_demo_running"] = False
+
+    demo_err: ApiResult | None = st.session_state.get("ct_demo_error")
+    if isinstance(demo_err, ApiResult):
+        _render_api_banner(demo_err, "Synthetic pipeline demo")
+
+    demo_data: dict[str, Any] | None = st.session_state.get("ct_demo_result")
+    if isinstance(demo_data, dict):
+        rr = demo_data.get("research_result") or {}
+        ing = demo_data.get("ingestion_summary") or {}
+        norm = demo_data.get("normalization_summary") or {}
+        priv = demo_data.get("privacy_summary") or {}
+        reconc = priv.get("table_reconciliation") or []
+        all_matched = bool(reconc) and all(r.get("matched") is True for r in reconc)
+        suppressed = bool(rr.get("suppressed"))
+        count_display = (
+            f"SUPPRESSED (< {format_int(rr.get('min_cohort_size'))})"
+            if suppressed
+            else format_int(rr.get("qualifying_patient_count"))
+        )
+        duration = demo_data.get("duration_seconds")
+        duration_txt = f"{duration:.2f}s" if isinstance(duration, (int, float)) else "—"
+
+        status_str = str(demo_data.get("status", "UNKNOWN"))
+        st.markdown(
+            '<div class="ct-demo-result">'
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">'
+            f'<div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">'
+            f'{badge_html("SYNTHETIC DEMO RUN", "slate")}'
+            f'{badge_html("NOT REFERENCE DATASET", "amber")}'
+            f'{badge_html(status_str, status_tone(status_str))}'
+            "</div>"
+            f'<span class="ct-mono" style="font-size:0.75rem;color:#475569;">Duration: {esc(duration_txt)} · Key: {esc(demo_data.get("privacy_key_source", "—"))}</span>'
+            "</div>"
+            '<div class="ct-demo-grid">'
+            '<div class="ct-demo-metric">'
+            '<div class="ct-demo-metric-lbl">Synthetic Ingestion</div>'
+            f'<div class="ct-demo-metric-val">{esc(format_int(ing.get("total_rows_accepted")))} / {esc(format_int(ing.get("total_rows_read")))}</div>'
+            f'<div class="ct-demo-metric-sub">{esc(format_int(ing.get("total_rows_rejected")))} rejected · conserved: {esc(ing.get("conservation_checks_passed"))}</div>'
+            "</div>"
+            '<div class="ct-demo-metric">'
+            '<div class="ct-demo-metric-lbl">Normalization</div>'
+            f'<div class="ct-demo-metric-val">{esc(format_int(norm.get("total_rows_out")))} rows</div>'
+            f'<div class="ct-demo-metric-sub">STOP nulled: {esc(format_int(norm.get("invalid_medication_stop_nulled_rows")))} · Globulin flagged: {esc(format_int(norm.get("globulin_ambiguous_unit_flagged_rows")))}</div>'
+            "</div>"
+            '<div class="ct-demo-metric">'
+            '<div class="ct-demo-metric-lbl">Privacy Gate</div>'
+            f'<div class="ct-demo-metric-val">{esc(format_int(priv.get("patients_pseudonymized")))} patients</div>'
+            f'<div class="ct-demo-metric-sub">Dupes: {esc(format_int(priv.get("duplicate_pseudonyms_found")))} · Reconciled: {esc("YES" if all_matched else "NO")}</div>'
+            "</div>"
+            '<div class="ct-demo-metric">'
+            '<div class="ct-demo-metric-lbl">Synthetic Research</div>'
+            f'<div class="ct-demo-metric-val">{esc(count_display)}</div>'
+            f'<div class="ct-demo-metric-sub">SQL = Python: {esc(rr.get("methods_agreed"))} · ≥ {esc(format_int(rr.get("min_cohort_size")))}</div>'
+            "</div>"
+            "</div>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _parse_optional_finite_float(raw: str) -> tuple[float | None, str | None]:
+    """Parse an optional numeric filter string, rejecting NaN and +/- Infinity."""
+    text = raw.strip()
+    if text == "":
+        return None, None
+    try:
+        val = float(text)
+    except ValueError:
+        return None, "Value > must be a finite number."
+    if not math.isfinite(val):
+        return None, "Value > must be a finite number (NaN and Infinity are not allowed)."
+    return val, None
 
 
 def _render_overview(snapshot: DashboardSnapshot) -> None:
-    ledger = snapshot.ledger
-    data = ledger.data
+    prov = snapshot.provenance
+    data = prov.data if prov.status == "OK" and isinstance(prov.data, dict) else None
 
-    overall = ledger.overall_status
-    schema_ver = safe_get(data, "pipeline_integrity", "ledger_schema_version")
+    overall = provenance_overall_status(prov)
+    schema_ver = safe_get(data, "schema_version")
     min_cs = safe_get(snapshot.health.data, "min_cohort_size") or safe_get(
-        data, "run_metadata", "non_secret_config", "min_cohort_size"
+        data, "non_secret_config", "min_cohort_size"
     )
-    api_state = "API ONLINE" if snapshot.health.status == "OK" else "API OFFLINE"
+    api_lbl, _, api_tone = _backend_status_label(snapshot.health)
 
     meta_badges = [
-        badge_html(f"PROVENANCE: {overall}", "teal-dark" if overall == "SUCCESS" else ("amber" if overall == "PARTIAL" else "red")),
-        badge_html(api_state, "teal-dark" if snapshot.health.status == "OK" else "amber"),
+        badge_html(
+            f"PROVENANCE: {overall}",
+            "teal-dark" if overall == "SUCCESS" else ("amber" if overall == "PARTIAL" else "red"),
+        ),
+        badge_html(
+            f"API: {api_lbl}",
+            "teal-dark" if api_tone == "teal" else ("amber" if api_tone == "amber" else "red"),
+        ),
         badge_html("PSEUDONYMIZED · NOT ANONYMOUS", "navy-ghost"),
     ]
     if schema_ver:
@@ -295,10 +565,10 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
         ("privacy", "Privacy Gate", "HMAC-SHA256"),
         ("research", "Verified Claim", "SQL = Python"),
     ):
-        if not ledger.is_available or not data:
-            chain_nodes.append((label, "No ledger", "na"))
+        if not data:
+            chain_nodes.append((label, "Unavailable", "na"))
         else:
-            st_raw = str(safe_get(data, LEDGER_SECTION_BY_STAGE[stage_key], "stage_status", default="UNAVAILABLE"))
+            st_raw = str(safe_get(data, PROVENANCE_SECTION_BY_STAGE[stage_key], "stage_status", default="UNAVAILABLE"))
             tone_k = "ok" if st_raw == "SUCCESS" else ("fail" if st_raw in {"FAILED", "MALFORMED"} else "na")
             if stage_key == "research" and safe_get(data, "research_verification", "suppressed") is True and st_raw == "SUCCESS":
                 tone_k = "warn"
@@ -312,8 +582,8 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
         '<div class="ct-hero-kicker">CohortProof · Clinical Data &amp; Provenance Platform</div>'
         '<h1 class="ct-hero-title">Every cohort. Every transformation.<br>Every claim — traceable.</h1>'
         '<p class="ct-hero-sub">'
-        "Read-only research console backed by a SHA-256 verified provenance ledger "
-        "and an aggregate-only FastAPI service enforcing strict small-cohort suppression."
+        "Aggregate-only clinical research console backed exclusively by the FastAPI service, "
+        "a SHA-256 verified public provenance endpoint, and an isolated synthetic pipeline demo."
         "</p>"
         f'<div class="ct-hero-meta">{"".join(meta_badges)}</div>'
         f"{verification_chain_html(chain_nodes)}"
@@ -321,11 +591,23 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
         unsafe_allow_html=True,
     )
 
-    if not ledger.is_available:
-        _render_unavailable_ledger_banner(ledger)
+    fetched_short = snapshot.fetched_at_utc.replace("T", " ").replace("+00:00", " UTC")
+    st.markdown(
+        '<div class="ct-fresh-row">'
+        f'<span>{badge_html("API SNAPSHOT", "teal" if snapshot.health.status == "OK" else "slate")} '
+        f'<span style="margin-left:0.4rem;">Fetched: {esc(fetched_short)} (up to 60s cache) · {esc(snapshot.backend_mode)}</span></span>'
+        "<span>Reference dataset served read-only · Zero patient-level data exposed</span>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+    if snapshot.health.status != "OK":
+        _render_api_banner(snapshot.health, "Query API")
+    elif prov.status != "OK":
+        _render_api_banner(prov, "Provenance endpoint")
     elif overall == "FAILED":
-        failed_stage = safe_get(data, "pipeline_integrity", "failed_stage", default="unknown")
-        err_cat = safe_get(data, "pipeline_integrity", "safe_error_category", default="STAGE_FAILED")
+        failed_stage = safe_get(data, "failed_stage", default="unknown")
+        err_cat = safe_get(data, "safe_error_category", default="STAGE_FAILED")
         st.markdown(
             callout_html(
                 f"Pipeline failure detected at '{failed_stage}'",
@@ -344,19 +626,16 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
             unsafe_allow_html=True,
         )
 
-    if snapshot.health.status != "OK":
-        _render_unavailable_api_banner(snapshot.health, "Query API")
-
-    # KPI Row — strictly derived from live validated artifacts, never hardcoded.
-    rows_read = safe_get(data, "source_ingestion", "total_rows_read")
-    rows_acc = safe_get(data, "source_ingestion", "total_rows_accepted")
-    rows_rej = safe_get(data, "source_ingestion", "total_rows_rejected")
-    patients = safe_get(data, "privacy", "patients_pseudonymized")
-    completed = safe_get(data, "pipeline_integrity", "completed_stages", default=[])
+    # Evidence KPIs — strictly from live GET /provenance.
+    rows_read = safe_get(data, "ingestion_summary", "total_rows_read")
+    rows_acc = safe_get(data, "ingestion_summary", "total_rows_accepted")
+    rows_rej = safe_get(data, "ingestion_summary", "total_rows_rejected")
+    patients = safe_get(data, "privacy_summary", "patients_pseudonymized")
+    completed = safe_get(data, "completed_stages", default=[])
     acc_pct = (
         f"{(rows_acc / rows_read) * 100:.2f}% acceptance rate"
         if isinstance(rows_read, int) and isinstance(rows_acc, int) and rows_read > 0
-        else "No ingested rows"
+        else ("No ingested rows" if data else "Awaiting /provenance")
     )
 
     c1, c2, c3, c4 = st.columns(4)
@@ -370,7 +649,7 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
             kpi_card_html(
                 "Records Rejected",
                 format_int(rows_rej),
-                "Logged with reason codes; zero silent drops" if rows_rej is not None else "Ledger unavailable",
+                "Logged with reason codes; zero silent drops" if rows_rej is not None else "Awaiting /provenance",
                 "amber" if isinstance(rows_rej, int) and rows_rej > 0 else "teal",
                 index="02",
             ),
@@ -381,7 +660,7 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
             kpi_card_html(
                 "Pseudonymized Cohort",
                 format_int(patients),
-                "HMAC-SHA256 stable tokens (not anonymous)" if patients is not None else "Privacy report unavailable",
+                "HMAC-SHA256 stable tokens (not anonymous)" if patients is not None else "Awaiting /provenance",
                 "teal",
                 index="03",
             ),
@@ -391,7 +670,7 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
         st.markdown(
             kpi_card_html(
                 "Verified Stages",
-                f"{len(completed)} / 4" if ledger.is_available else "—",
+                f"{len(completed)} / 4" if data else "—",
                 f"Overall: {overall}",
                 "teal" if overall == "SUCCESS" else ("amber" if overall == "PARTIAL" else "red"),
                 index="04",
@@ -400,12 +679,15 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
         )
 
     st.markdown('<div class="ct-section-label">Pipeline Lineage</div>', unsafe_allow_html=True)
-    _render_pipeline_strip(ledger)
+    _render_pipeline_strip(prov)
 
-    # Bottom two-column spotlight: Research Result + Trust & Traceability
+    # Interactive synthetic demo directly accessible on Overview.
+    _render_demo_section(snapshot)
+
+    # Research spotlight + Trust & Traceability
     left, right = st.columns([1.25, 1.0])
     with left:
-        st.markdown('<div class="ct-section-label">Primary Research Query</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ct-section-label">Primary Research Query (Reference Dataset)</div>', unsafe_allow_html=True)
         res = snapshot.research
         if res.status == "OK" and res.data:
             q_cnt = res.data.get("qualifying_patient_count")
@@ -446,55 +728,46 @@ def _render_overview(snapshot: DashboardSnapshot) -> None:
                 "</div></div></div>",
                 unsafe_allow_html=True,
             )
-        elif ledger.is_available and data:
-            rv = safe_get(data, "research_verification", default={})
-            if rv.get("suppressed") is True:
-                st.markdown(
-                    '<div class="ct-proof-card ct-proof-card-warn">'
-                    '<div class="ct-proof-right">'
-                    f'{badge_html("LEDGER · SUPPRESSED", "amber")}'
-                    f'<div class="ct-research-q" style="font-size:0.95rem;">Research count below threshold (&lt; {esc(rv.get("min_cohort_size"))}). API offline.</div>'
-                    "</div></div>",
-                    unsafe_allow_html=True,
-                )
-            elif rv.get("final_result_available") is True:
-                st.markdown(
-                    '<div class="ct-proof-card ct-proof-card-slate">'
-                    '<div class="ct-proof-grid">'
-                    '<div class="ct-proof-left">'
-                    '<div class="ct-proof-caption">Last Ledger Run</div>'
-                    f'<div class="ct-research-num">{esc(format_int(rv.get("qualifying_patient_count")))}</div>'
-                    f'{badge_html("API OFFLINE", "amber")}'
-                    "</div>"
-                    '<div class="ct-proof-right">'
-                    f'{badge_html("FROM LEDGER · NOT LIVE", "slate")}'
-                    '<div class="ct-research-q" style="font-size:0.95rem;margin-top:0.45rem;">Verified qualifying patients from the last validated provenance ledger. Start the FastAPI server for live queries.</div>'
-                    f'<div style="font-size:0.79rem;color:#64748B;">{esc(rv.get("observational_disclaimer", ""))}</div>'
-                    "</div></div></div>",
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    callout_html("Research result unavailable", "No verified research count is available.", tone="slate"),
-                    unsafe_allow_html=True,
-                )
         else:
-            st.markdown(
-                callout_html("Research result unavailable", "Start the Query API or generate a provenance ledger.", tone="slate"),
-                unsafe_allow_html=True,
-            )
+            _render_api_banner(res, "Research endpoint")
 
     with right:
         st.markdown('<div class="ct-section-label">Trust &amp; Traceability</div>', unsafe_allow_html=True)
-        priv = safe_get(data, "privacy", default={}) if data else {}
-        src_fp = safe_get(data, "run_metadata", "source_dataset_fingerprint_sha256")
-        out_fp = safe_get(data, "pipeline_integrity", "output_artifact_fingerprints_sha256", "clean_database")
+        priv = safe_get(data, "privacy_summary", default={}) if data else {}
+        src_fp = safe_get(data, "fingerprints", "source_dataset_sha256")
+        out_fp = safe_get(data, "fingerprints", "output_artifacts_sha256", "clean_database")
         checks_rows = [
-            ("Direct identifiers stripped", badge_html(f"{priv.get('direct_identifier_columns_excluded_count')} cols" if priv.get("direct_identifier_columns_excluded_count") is not None else "—", "teal" if priv.get("schema_leakage_passed") else "slate")),
-            ("Value &amp; secret leak scan", badge_html("PASSED" if (priv.get("value_leakage_passed") and priv.get("secret_leakage_passed")) else "UNVERIFIED", "teal" if (priv.get("value_leakage_passed") and priv.get("secret_leakage_passed")) else "slate")),
-            ("Source dataset SHA-256", badge_html(f"{src_fp[:12]}…" if isinstance(src_fp, str) else "MISSING", "teal" if src_fp else "amber")),
-            ("Clean database SHA-256", badge_html(f"{out_fp[:12]}…" if isinstance(out_fp, str) else "MISSING", "teal" if out_fp else "amber")),
-            ("Raw CSV upload / editing", badge_html("NOT SUPPORTED (CLI ONLY)", "slate")),
+            (
+                "Direct identifiers stripped",
+                badge_html(
+                    f"{priv.get('direct_identifier_columns_excluded_count')} cols"
+                    if priv.get("direct_identifier_columns_excluded_count") is not None
+                    else "—",
+                    "teal" if priv.get("schema_leakage_passed") else "slate",
+                ),
+            ),
+            (
+                "Value &amp; secret leak scan",
+                badge_html(
+                    "PASSED" if (priv.get("value_leakage_passed") and priv.get("secret_leakage_passed")) else "UNVERIFIED",
+                    "teal" if (priv.get("value_leakage_passed") and priv.get("secret_leakage_passed")) else "slate",
+                ),
+            ),
+            (
+                "Source dataset SHA-256",
+                badge_html(
+                    f"{src_fp[:12]}…" if isinstance(src_fp, str) else "MISSING",
+                    "teal" if src_fp else "amber",
+                ),
+            ),
+            (
+                "Clean database SHA-256",
+                badge_html(
+                    f"{out_fp[:12]}…" if isinstance(out_fp, str) else "MISSING",
+                    "teal" if out_fp else "amber",
+                ),
+            ),
+            ("Arbitrary CSV upload / SQL", badge_html("DISABLED", "slate")),
         ]
         html_rows = "".join(
             f'<div class="ct-hash-row"><span class="ct-hash-key">{lbl}</span><span>{val}</span></div>'
@@ -508,20 +781,22 @@ def _render_pipeline(snapshot: DashboardSnapshot) -> None:
         page_header_html(
             "Execution Lineage",
             "Data Pipeline",
-            "Verified stage-by-stage state derived strictly from the validated provenance ledger.",
+            "Verified stage-by-stage state from GET /provenance alongside the system architecture.",
         ),
         unsafe_allow_html=True,
     )
-    ledger = snapshot.ledger
-    if not ledger.is_available or ledger.data is None:
-        _render_unavailable_ledger_banner(ledger)
+    st.markdown(static_architecture_diagram_html(), unsafe_allow_html=True)
+
+    prov = snapshot.provenance
+    if prov.status != "OK" or not isinstance(prov.data, dict):
+        _render_api_banner(prov, "Provenance endpoint")
         return
 
-    data = ledger.data
-    _render_pipeline_strip(ledger)
+    data = prov.data
+    _render_pipeline_strip(prov)
 
-    failed_stage = safe_get(data, "pipeline_integrity", "failed_stage")
-    err_cat = safe_get(data, "pipeline_integrity", "safe_error_category")
+    failed_stage = data.get("failed_stage")
+    err_cat = data.get("safe_error_category")
     if failed_stage:
         st.markdown(
             callout_html(
@@ -540,9 +815,8 @@ def _render_pipeline(snapshot: DashboardSnapshot) -> None:
     st.markdown('<div class="ct-section-label">Stage Details &amp; Validation</div>', unsafe_allow_html=True)
     for stage in ("ingestion", "normalization", "privacy", "research"):
         kicker, desc = STAGE_DESCRIPTIONS[stage]
-        sec = safe_get(data, LEDGER_SECTION_BY_STAGE[stage], default={})
+        sec = safe_get(data, PROVENANCE_SECTION_BY_STAGE[stage], default={})
         st_val = str(sec.get("stage_status", "UNAVAILABLE"))
-        details: list[str] = []
         if stage == "ingestion":
             details = [
                 f"Conservation checks passed: {sec.get('conservation_checks_passed', '—')}",
@@ -565,9 +839,9 @@ def _render_pipeline(snapshot: DashboardSnapshot) -> None:
                 f"Methods agreed: {sec.get('methods_agreed', '—')} · Suppressed: {sec.get('suppressed', '—')}",
             ]
         detail_html = "<br>".join(esc(d) for d in details)
+        border_hex = "#0D7C7B" if st_val == "SUCCESS" else ("#B91C1C" if st_val in {"FAILED", "MALFORMED"} else "#94A3B8")
         st.markdown(
-            f'<div class="ct-card" style="margin-bottom:0.75rem;border-left:4px solid '
-            f'{"#0D7C7B" if st_val == "SUCCESS" else ("#B91C1C" if st_val in {"FAILED","MALFORMED"} else "#94A3B8")};">'
+            f'<div class="ct-card" style="margin-bottom:0.75rem;border-left:4px solid {border_hex};">'
             f'<div style="display:flex;justify-content:space-between;align-items:center;gap:0.8rem;flex-wrap:wrap;">'
             f'<div><span class="ct-mono" style="color:#64748B;font-size:0.74rem;">{esc(kicker)}</span> '
             f'<strong style="font-size:1.0rem;margin-left:0.4rem;">{esc(stage.title())}</strong></div>'
@@ -582,7 +856,7 @@ def _render_pipeline(snapshot: DashboardSnapshot) -> None:
     st.markdown(
         callout_html(
             "Pipeline execution scope",
-            "Triggering raw CSV ingestion or pipeline reruns from the browser is intentionally out of scope. Execute runs via the local CLI: `python -m clintrace.cli <ingest|normalize|privatize|research|provenance>`.",
+            "Use the Overview page's Run Synthetic Pipeline Demo button to execute the fixed fictional cohort live. Arbitrary CSV uploads or direct modifications to the reference dataset are intentionally disabled.",
             tone="navy",
         ),
         unsafe_allow_html=True,
@@ -594,18 +868,18 @@ def _render_data_quality(snapshot: DashboardSnapshot) -> None:
         page_header_html(
             "Audit & Normalization",
             "Data Quality",
-            "Zero-silent-drop accounting, rejection reasons, unit-safety flags, and duplicate handling.",
+            "Zero-silent-drop accounting, rejection reasons, unit-safety flags, and duplicate handling from GET /provenance.",
         ),
         unsafe_allow_html=True,
     )
-    ledger = snapshot.ledger
-    if not ledger.is_available or ledger.data is None:
-        _render_unavailable_ledger_banner(ledger)
+    prov = snapshot.provenance
+    if prov.status != "OK" or not isinstance(prov.data, dict):
+        _render_api_banner(prov, "Provenance endpoint")
         return
 
-    data = ledger.data
-    ing = safe_get(data, "source_ingestion", default={})
-    norm = safe_get(data, "normalization", default={})
+    data = prov.data
+    ing = safe_get(data, "ingestion_summary", default={})
+    norm = safe_get(data, "normalization_summary", default={})
     files = ing.get("files") or []
     metrics = norm.get("metrics") or {}
 
@@ -616,9 +890,8 @@ def _render_data_quality(snapshot: DashboardSnapshot) -> None:
         )
         return
 
-    # KPI row
     sem = metrics.get("semantic_duplicate_variants_preserved") or {}
-    sem_total = sum(v for v in sem.values() if isinstance(v, int)) if sem else None
+    sem_total = sum(v for v in sem.values() if isinstance(v, int) and not isinstance(v, bool)) if sem else None
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         st.markdown(kpi_card_html("Exact Duplicates Removed", format_int(metrics.get("exact_duplicates_removed")), "Deduplicated during ingestion", "amber"), unsafe_allow_html=True)
@@ -647,19 +920,19 @@ def _render_data_quality(snapshot: DashboardSnapshot) -> None:
     st.markdown('<div class="ct-section-label">Rejection Reasons &amp; Source Anomalies</div>', unsafe_allow_html=True)
     reason_rows = []
     for f in files:
-        tname = f.get("table_name", "—")
+        tname = str(f.get("table_name", "—"))
         for r_code, r_cnt in (f.get("rejection_counts_by_reason") or {}).items():
             reason_rows.append([
                 (tname, "ct-mono", False),
                 (badge_html("REJECTED", "red"), "", True),
-                (r_code, "ct-mono", False),
+                (str(r_code), "ct-mono", False),
                 (format_int(r_cnt), "ct-num", False),
             ])
         for a_code, a_cnt in (f.get("anomaly_counts_by_type") or {}).items():
             reason_rows.append([
                 (tname, "ct-mono", False),
                 (badge_html("ANOMALY (PRESERVED)", "amber"), "", True),
-                (a_code, "ct-mono", False),
+                (str(a_code), "ct-mono", False),
                 (format_int(a_cnt), "ct-num", False),
             ])
     if reason_rows:
@@ -681,7 +954,7 @@ def _render_data_quality(snapshot: DashboardSnapshot) -> None:
             ok = t.get("conservation_check_passed") is True
             tx_summary = ", ".join(f"{k}: {v:,}" for k, v in (t.get("transformation_counts") or {}).items()) or "None"
             t_rows.append([
-                (t.get("table_name", "—"), "ct-mono", False),
+                (str(t.get("table_name", "—")), "ct-mono", False),
                 (format_int(t.get("rows_in")), "ct-num", False),
                 (format_int(t.get("rows_out")), "ct-num", False),
                 (format_int(t.get("rows_rejected")), "ct-num", False),
@@ -696,16 +969,14 @@ def _render_data_quality(snapshot: DashboardSnapshot) -> None:
             unsafe_allow_html=True,
         )
 
-    unavailable = metrics.get("unavailable_metrics") or []
-    if unavailable:
-        st.markdown(
-            callout_html(
-                "Transparency — unavailable metrics",
-                "Not computed by the current pipeline (never fabricated): " + ", ".join(str(x) for x in unavailable) + ".",
-                tone="navy",
-            ),
-            unsafe_allow_html=True,
-        )
+    st.markdown(
+        callout_html(
+            "Public projection scope",
+            "Per-file raw filenames, per-file SHA-256 digests, and internal unavailable-metric notes are intentionally omitted from the public GET /provenance response.",
+            tone="navy",
+        ),
+        unsafe_allow_html=True,
+    )
 
 
 def _render_privacy_center(snapshot: DashboardSnapshot) -> None:
@@ -717,14 +988,13 @@ def _render_privacy_center(snapshot: DashboardSnapshot) -> None:
         ),
         unsafe_allow_html=True,
     )
-    ledger = snapshot.ledger
-    priv = safe_get(ledger.data, "privacy", default={}) if ledger.is_available else {}
+    priv = safe_get(snapshot.provenance.data, "privacy_summary", default={}) if snapshot.provenance.status == "OK" else {}
     policy = snapshot.privacy_policy.data if snapshot.privacy_policy.status == "OK" else {}
 
     st.markdown(
         callout_html(
             "Pseudonymization is NOT anonymization",
-            "Stable HMAC-SHA256 tokens remain linkable across tables and reruns with the same local secret key. "
+            "Stable HMAC-SHA256 tokens remain linkable across tables and reruns with the same secret key. "
             "Aggregate-only serving and strict small-cohort suppression remain mandatory.",
             tone="amber",
         ),
@@ -734,7 +1004,7 @@ def _render_privacy_center(snapshot: DashboardSnapshot) -> None:
     c1, c2, c3, c4 = st.columns(4)
     min_cs = policy.get("min_cohort_size") or priv.get("min_cohort_size_policy")
     with c1:
-        st.markdown(kpi_card_html("Algorithm", str(priv.get("pseudonym_algorithm") or "—"), "Key stored locally outside Git", "navy"), unsafe_allow_html=True)
+        st.markdown(kpi_card_html("Algorithm", str(priv.get("pseudonym_algorithm") or "—"), "Key never stored in DB or Git", "navy"), unsafe_allow_html=True)
     with c2:
         st.markdown(kpi_card_html("Cohort Threshold", f"≥ {format_int(min_cs)}" if min_cs is not None else "—", "Immutable lower bound in API", "teal"), unsafe_allow_html=True)
     with c3:
@@ -744,7 +1014,7 @@ def _render_privacy_center(snapshot: DashboardSnapshot) -> None:
 
     col_l, col_r = st.columns(2)
     with col_l:
-        st.markdown('<div class="ct-section-label">Validation Checks (Ledger)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ct-section-label">Validation Checks (GET /provenance)</div>', unsafe_allow_html=True)
         if priv:
             checks = [
                 ("Referential integrity", priv.get("referential_integrity_passed")),
@@ -760,18 +1030,16 @@ def _render_privacy_center(snapshot: DashboardSnapshot) -> None:
             ]
             st.markdown(render_table_html([("Control", ""), ("Status", "")], rows), unsafe_allow_html=True)
         else:
-            _render_unavailable_ledger_banner(ledger)
+            _render_api_banner(snapshot.provenance, "Provenance endpoint")
 
     with col_r:
-        st.markdown('<div class="ct-section-label">Excluded Identifier Categories</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ct-section-label">Excluded Identifier Categories (GET /privacy/policy)</div>', unsafe_allow_html=True)
         omitted = policy.get("omitted_sensitive_fields") or []
-        free_text = priv.get("free_text_fields_excluded") or []
-        if omitted or free_text:
-            items = [(f"API Policy: {x}", "ct-mono" if "." in str(x) else "", False) for x in omitted]
-            items += [(f"Free-text dropped: {x}", "ct-mono", False) for x in free_text]
+        if omitted:
+            items = [(str(x), "", False) for x in omitted]
             st.markdown(render_table_html([("Excluded Scope", "")], [[it] for it in items]), unsafe_allow_html=True)
         else:
-            st.markdown(callout_html("Policy details unavailable", "Start the Query API to load live `/privacy/policy` metadata.", tone="amber"), unsafe_allow_html=True)
+            _render_api_banner(snapshot.privacy_policy, "Privacy policy endpoint")
 
     st.markdown('<div class="ct-section-label">Cumulative-Query Risks &amp; Known Limitations</div>', unsafe_allow_html=True)
     risk_text = policy.get("cumulative_query_risk_summary") or (
@@ -779,38 +1047,24 @@ def _render_privacy_center(snapshot: DashboardSnapshot) -> None:
         "all overlapping-query differencing attacks or numeric threshold sweeps. Production deployments require "
         "complementary suppression, query auditing/budgeting, coarse binning, or calibrated differential privacy."
     )
-    st.markdown(callout_html("Differencing &amp; reconstruction risk", risk_text, tone="navy"), unsafe_allow_html=True)
-    if priv.get("free_text_values_removed_note"):
-        st.markdown(
-            callout_html("Unavailable metric", f"Free-text dropped row count: {priv['free_text_values_removed_note']}.", tone="navy"),
-            unsafe_allow_html=True,
-        )
+    st.markdown(callout_html("Differencing &amp; reconstruction risk", str(risk_text), tone="navy"), unsafe_allow_html=True)
 
 
-def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None:
+def _render_research_explorer(snapshot: DashboardSnapshot, cache_nonce: int) -> None:
     st.markdown(
         page_header_html(
             "Aggregate-Only Queries",
             "Research Explorer",
-            "Live queries to the FastAPI backend enforcing strict cohort suppression and unit separation.",
+            "Live queries to the FastAPI backend enforcing strict cohort suppression, rate limiting, and unit separation.",
         ),
         unsafe_allow_html=True,
     )
-    client = ClinTraceApiClient(api_url)
-
     if snapshot.health.status != "OK":
-        _render_unavailable_api_banner(snapshot.health, "Query API")
-        st.markdown(
-            callout_html(
-                "How to start the Query API",
-                "Run `python -m clintrace.cli serve --db-path outputs/clintrace_clean.duckdb --host 127.0.0.1 --port 8000` in a separate terminal, then click Refresh Live Data.",
-                tone="navy",
-            ),
-            unsafe_allow_html=True,
-        )
+        _render_api_banner(snapshot.health, "Query API")
         return
 
-    # Official Research Question Spotlight
+    api_url = snapshot.api_base_url
+
     st.markdown('<div class="ct-section-label">Official Research Question</div>', unsafe_allow_html=True)
     res = snapshot.research
     if res.status == "OK" and res.data:
@@ -830,12 +1084,15 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
             '<span style="color:#334155;font-size:0.94rem;">distinct qualifying patients</span>'
             "</div>"
             f'<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.75rem;">{codes_html}</div>'
-            f'<div style="font-size:0.80rem;color:#64748B;">{esc(res.data.get("observational_disclaimer", ""))}</div>'
+            f'<div style="font-size:0.80rem;color:#64748B;">'
+            "Criteria note: HbA1c strictly above 5.7% measured strictly after the patient's first metformin start date. "
+            f'{esc(res.data.get("observational_disclaimer", ""))}'
+            "</div>"
             "</div>",
             unsafe_allow_html=True,
         )
     else:
-        _render_unavailable_api_banner(res, "Research endpoint")
+        _render_api_banner(res, "Research endpoint")
 
     st.markdown('<div class="ct-section-label">Aggregate Cohort Explorer</div>', unsafe_allow_html=True)
     tab_diag, tab_med, tab_lab = st.tabs(["Diagnoses", "Medications", "Laboratory Summaries"])
@@ -848,7 +1105,7 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
             d_search = st.text_input("Description Contains", placeholder="e.g. diabetes", key="diag_search")
         with c3:
             d_limit = st.number_input("Max Groups", min_value=1, max_value=100, value=15, key="diag_limit")
-        d_res = client.get_diagnoses(code=d_code, search=d_search, limit=int(d_limit))
+        d_res = _cached_aggregate_diagnoses(api_url, d_code, d_search, int(d_limit), cache_nonce)
         if d_res.status == "OK" and d_res.data:
             rows = d_res.data.get("results") or []
             if not rows:
@@ -859,8 +1116,8 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
                     st.plotly_chart(fig, width="stretch", config=PLOTLY_CHART_CONFIG)
                 t_rows = [
                     [
-                        (r.get("diagnosis_code", "—"), "ct-mono", False),
-                        (r.get("diagnosis_description", "—"), "", False),
+                        (str(r.get("diagnosis_code", "—")), "ct-mono", False),
+                        (str(r.get("diagnosis_description", "—")), "", False),
                         (format_int(r.get("distinct_patient_count")), "ct-num", False),
                         (format_int(r.get("record_count")), "ct-num", False),
                     ]
@@ -868,7 +1125,7 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
                 ]
                 st.markdown(render_table_html([("SNOMED", ""), ("Description", ""), ("Patients", "ct-num"), ("Records", "ct-num")], t_rows), unsafe_allow_html=True)
         else:
-            _render_unavailable_api_banner(d_res, "Diagnosis query")
+            _render_api_banner(d_res, "Diagnosis query")
 
     with tab_med:
         c1, c2, c3 = st.columns([1.0, 1.4, 0.7])
@@ -878,7 +1135,7 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
             m_search = st.text_input("Generic Name Contains", placeholder="e.g. metformin", key="med_search")
         with c3:
             m_limit = st.number_input("Max Groups", min_value=1, max_value=100, value=15, key="med_limit")
-        m_res = client.get_medications(code=m_code, search=m_search, limit=int(m_limit))
+        m_res = _cached_aggregate_medications(api_url, m_code, m_search, int(m_limit), cache_nonce)
         if m_res.status == "OK" and m_res.data:
             rows = m_res.data.get("results") or []
             if not rows:
@@ -889,8 +1146,8 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
                     st.plotly_chart(fig, width="stretch", config=PLOTLY_CHART_CONFIG)
                 t_rows = [
                     [
-                        (r.get("medication_code", "—"), "ct-mono", False),
-                        (r.get("generic_name") or "Unmapped (brand-only)", "", False),
+                        (str(r.get("medication_code", "—")), "ct-mono", False),
+                        (str(r.get("generic_name") or "Unmapped (brand-only)"), "", False),
                         (badge_html(str(r.get("mapping_method", "—")), "teal" if r.get("mapping_method") == "EXACT_CODE_MAP" else "slate"), "", True),
                         (format_int(r.get("distinct_patient_count")), "ct-num", False),
                         (format_int(r.get("record_count")), "ct-num", False),
@@ -899,7 +1156,7 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
                 ]
                 st.markdown(render_table_html([("RxNorm", ""), ("Generic Name", ""), ("Mapping", ""), ("Patients", "ct-num"), ("Records", "ct-num")], t_rows), unsafe_allow_html=True)
         else:
-            _render_unavailable_api_banner(m_res, "Medication query")
+            _render_api_banner(m_res, "Medication query")
 
     with tab_lab:
         c1, c2, c3, c4 = st.columns([1.0, 0.9, 0.8, 0.7])
@@ -912,18 +1169,12 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
         with c4:
             l_limit = st.number_input("Max Groups", min_value=1, max_value=100, value=15, key="lab_limit")
 
-        l_gt: float | None = None
-        parse_err: str | None = None
-        if l_gt_txt.strip() != "":
-            try:
-                l_gt = float(l_gt_txt.strip())
-            except ValueError:
-                parse_err = "Value > must be a finite number."
+        l_gt, parse_err = _parse_optional_finite_float(l_gt_txt)
 
         if parse_err:
             st.markdown(callout_html("Invalid filter", parse_err, tone="amber"), unsafe_allow_html=True)
         else:
-            l_res = client.get_labs(code=l_code, unit=l_unit, gt=l_gt, limit=int(l_limit))
+            l_res = _cached_aggregate_labs(api_url, l_code, l_unit, l_gt, int(l_limit), cache_nonce)
             if l_res.status == "OK" and l_res.data:
                 rows = l_res.data.get("results") or []
                 if not rows:
@@ -938,9 +1189,9 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
                         st.plotly_chart(iqr_fig, width="stretch", config=PLOTLY_CHART_CONFIG)
                     t_rows = [
                         [
-                            (r.get("observation_code", "—"), "ct-mono", False),
-                            (r.get("description", "—"), "", False),
-                            (r.get("normalized_unit") or "—", "ct-mono", False),
+                            (str(r.get("observation_code", "—")), "ct-mono", False),
+                            (str(r.get("description", "—")), "", False),
+                            (str(r.get("normalized_unit") or "—"), "ct-mono", False),
                             (format_int(r.get("distinct_patient_count")), "ct-num", False),
                             (str(r.get("p25_value", "—")), "ct-num", False),
                             (str(r.get("median_value", "—")), "ct-num", False),
@@ -961,7 +1212,7 @@ def _render_research_explorer(snapshot: DashboardSnapshot, api_url: str) -> None
                         unsafe_allow_html=True,
                     )
             else:
-                _render_unavailable_api_banner(l_res, "Laboratory query")
+                _render_api_banner(l_res, "Laboratory query")
 
 
 def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
@@ -969,33 +1220,34 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
         page_header_html(
             "Cryptographic Audit Trail",
             "Provenance Ledger",
-            "Schema-validated SHA-256 fingerprints and end-to-end table reconciliation.",
+            "Allowlisted SHA-256 fingerprints and end-to-end table reconciliation served exclusively from GET /provenance.",
         ),
         unsafe_allow_html=True,
     )
-    ledger = snapshot.ledger
-    if not ledger.is_available or ledger.data is None:
-        _render_unavailable_ledger_banner(ledger)
+    prov = snapshot.provenance
+    if prov.status != "OK" or not isinstance(prov.data, dict):
+        _render_api_banner(prov, "Provenance endpoint")
         return
 
-    data = ledger.data
-    meta = data.get("run_metadata") or {}
-    integrity = data.get("pipeline_integrity") or {}
-    overall = str(integrity.get("overall_status", "UNKNOWN"))
+    data = prov.data
+    overall = str(data.get("overall_status", "UNKNOWN"))
+    completed = data.get("completed_stages") or []
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.markdown(kpi_card_html("Overall Status", overall, f"Schema v{integrity.get('ledger_schema_version', '—')}", "teal" if overall == "SUCCESS" else ("amber" if overall == "PARTIAL" else "red")), unsafe_allow_html=True)
+        st.markdown(kpi_card_html("Overall Status", overall, f"Schema v{data.get('schema_version', '—')}", "teal" if overall == "SUCCESS" else ("amber" if overall == "PARTIAL" else "red")), unsafe_allow_html=True)
     with c2:
-        st.markdown(kpi_card_html("Completed Stages", f"{len(integrity.get('completed_stages') or [])} / 4", ", ".join(integrity.get("completed_stages") or []) or "none", "navy"), unsafe_allow_html=True)
+        st.markdown(kpi_card_html("Completed Stages", f"{len(completed)} / 4", ", ".join(completed) or "none", "navy"), unsafe_allow_html=True)
     with c3:
-        st.markdown(kpi_card_html("Timestamp (UTC)", str(meta.get("generated_at_utc", "—"))[:19].replace("T", " "), "Strict UTC offset (+00:00)", "teal"), unsafe_allow_html=True)
+        st.markdown(kpi_card_html("Timestamp (UTC)", str(data.get("generated_at_utc", "—"))[:19].replace("T", " "), "Strict UTC offset (+00:00)", "teal"), unsafe_allow_html=True)
 
-    st.markdown('<div class="ct-section-label">Run Metadata &amp; Fingerprints</div>', unsafe_allow_html=True)
-    out_fps = integrity.get("output_artifact_fingerprints_sha256") or {}
+    st.markdown('<div class="ct-section-label">Public Run Metadata &amp; SHA-256 Fingerprints</div>', unsafe_allow_html=True)
+    fps = data.get("fingerprints") or {}
+    out_fps = fps.get("output_artifacts_sha256") or {}
     meta_rows = [
-        ("Run ID (UUID)", meta.get("run_id", "—")),
-        ("Pipeline Version", meta.get("pipeline_version", "—")),
+        ("Pipeline Version", data.get("pipeline_version", "—")),
+        ("Schema Version", data.get("schema_version", "—")),
+        ("Pseudonym Algorithm", safe_get(data, "non_secret_config", "pseudonym_algorithm", default="—")),
     ]
     meta_html = "".join(
         f'<div class="ct-hash-row"><span class="ct-hash-key">{esc(k)}</span><span class="ct-hash-val">{esc(v)}</span></div>'
@@ -1004,8 +1256,8 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
     st.markdown(f'<div class="ct-card" style="margin-bottom:0.65rem;">{meta_html}</div>', unsafe_allow_html=True)
 
     fp_copy_rows: list[tuple[str, str | None]] = [
-        ("Configuration SHA-256", meta.get("config_fingerprint_sha256")),
-        ("Source Dataset SHA-256", meta.get("source_dataset_fingerprint_sha256")),
+        ("Configuration SHA-256", fps.get("config_sha256")),
+        ("Source Dataset SHA-256", fps.get("source_dataset_sha256")),
     ]
     for logical_label, digest in out_fps.items():
         fp_copy_rows.append((f"Output Artifact ({logical_label})", digest))
@@ -1013,31 +1265,30 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
         fingerprint_copy_component_html(fp_copy_rows),
         height=max(145, 58 * len(fp_copy_rows) + 28),
     )
-    st.markdown(callout_html("Fingerprint scope", str(integrity.get("integrity_note", "")), tone="navy"), unsafe_allow_html=True)
+    st.markdown(callout_html("Fingerprint scope", str(data.get("integrity_note", "")), tone="navy"), unsafe_allow_html=True)
 
-    # Three reconciliation tables: Ingestion, Normalization, Privacy
-    ing_files = safe_get(data, "source_ingestion", "files", default=[])
+    ing_files = safe_get(data, "ingestion_summary", "files", default=[])
     if ing_files:
         st.markdown('<div class="ct-section-label">1. Source Ingestion Reconciliation</div>', unsafe_allow_html=True)
         i_rows = [
             [
-                (f.get("filename", "—"), "ct-mono", False),
+                (str(f.get("table_name", "—")), "ct-mono", False),
                 (format_int(f.get("rows_read")), "ct-num", False),
                 (format_int(f.get("rows_accepted")), "ct-num", False),
                 (format_int(f.get("rows_rejected")), "ct-num", False),
-                ((f.get("sha256_fingerprint") or "—")[:16] + ("…" if f.get("sha256_fingerprint") else ""), "ct-mono", False),
+                (badge_html("VALID" if f.get("schema_valid") else "INVALID", "teal" if f.get("schema_valid") else "red"), "", True),
                 (badge_html("OK" if f.get("conservation_check_passed") else "FAIL", "teal" if f.get("conservation_check_passed") else "red"), "", True),
             ]
             for f in ing_files
         ]
-        st.markdown(render_table_html([("File", ""), ("Read", "ct-num"), ("Accepted", "ct-num"), ("Rejected", "ct-num"), ("SHA-256", ""), ("Check", "")], i_rows), unsafe_allow_html=True)
+        st.markdown(render_table_html([("Table", ""), ("Read", "ct-num"), ("Accepted", "ct-num"), ("Rejected", "ct-num"), ("Schema", ""), ("Check", "")], i_rows), unsafe_allow_html=True)
 
-    norm_tables = safe_get(data, "normalization", "tables", default=[])
+    norm_tables = safe_get(data, "normalization_summary", "tables", default=[])
     if norm_tables:
         st.markdown('<div class="ct-section-label">2. Normalization Reconciliation</div>', unsafe_allow_html=True)
         n_rows = [
             [
-                (t.get("table_name", "—"), "ct-mono", False),
+                (str(t.get("table_name", "—")), "ct-mono", False),
                 (format_int(t.get("rows_in")), "ct-num", False),
                 (format_int(t.get("rows_out")), "ct-num", False),
                 (format_int(t.get("rows_rejected")), "ct-num", False),
@@ -1047,12 +1298,12 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
         ]
         st.markdown(render_table_html([("Table", ""), ("In", "ct-num"), ("Out", "ct-num"), ("Rejected", "ct-num"), ("Check", "")], n_rows), unsafe_allow_html=True)
 
-    priv_rec = safe_get(data, "privacy", "table_reconciliation", default=[])
+    priv_rec = safe_get(data, "privacy_summary", "table_reconciliation", default=[])
     if priv_rec:
         st.markdown('<div class="ct-section-label">3. Privacy Table Reconciliation (4 Minimal Records)</div>', unsafe_allow_html=True)
         p_rows = [
             [
-                (r.get("norm_table", "—"), "ct-mono", False),
+                (str(r.get("norm_table", "—")), "ct-mono", False),
                 (format_int(r.get("norm_rows")), "ct-num", False),
                 (format_int(r.get("clean_rows")), "ct-num", False),
                 (badge_html("MATCHED" if r.get("matched") else "MISMATCH", "teal" if r.get("matched") else "red"), "", True),
@@ -1068,7 +1319,7 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
             render_table_html(
                 [("Query ID", ""), ("SQL Validation", ""), ("Python Verification", ""), ("Agreed", ""), ("Suppressed", ""), ("Disclosed Count", "ct-num")],
                 [[
-                    (rv.get("query_id", "—"), "ct-mono", False),
+                    (str(rv.get("query_id", "—")), "ct-mono", False),
                     (badge_html(str(rv.get("sql_validation_status", "—")), status_tone(rv.get("sql_validation_status"))), "", True),
                     (badge_html(str(rv.get("independent_python_verification_status", "—")), status_tone(rv.get("independent_python_verification_status"))), "", True),
                     (str(rv.get("methods_agreed", "—")), "ct-mono", False),
@@ -1079,15 +1330,15 @@ def _render_provenance_ledger(snapshot: DashboardSnapshot) -> None:
             unsafe_allow_html=True,
         )
 
-    st.markdown('<div class="ct-section-label">Validated Ledger JSON</div>', unsafe_allow_html=True)
+    st.markdown('<div class="ct-section-label">Validated Public Provenance JSON</div>', unsafe_allow_html=True)
     raw_json = json.dumps(data, indent=2)
     st.download_button(
-        label="Download Validated Ledger JSON",
+        label="Download Public Provenance JSON",
         data=raw_json,
-        file_name="provenance_ledger.json",
+        file_name="public_provenance.json",
         mime="application/json",
     )
-    with st.expander("Inspect JSON Payload", expanded=False):
+    with st.expander("Inspect Public JSON Payload", expanded=False):
         st.code(raw_json, language="json")
 
 
@@ -1099,23 +1350,68 @@ def main() -> None:
     )
     st.markdown(CLINTRACE_CSS, unsafe_allow_html=True)
 
-    ledger_path = st.session_state.get("ct_ledger_path", str(DEFAULT_PROVENANCE_LEDGER_PATH))
-    api_url = st.session_state.get("ct_api_url", DEFAULT_API_BASE_URL)
+    resolved = resolve_api_base_url()
+    configured_url = resolved.url or ""
 
-    snapshot = load_dashboard_snapshot(
-        ledger_path=Path(ledger_path),
-        api_base_url=api_url,
-    )
-    page, refresh_clicked, new_ledger_path, new_api_url = _render_sidebar(
-        snapshot,
-        ledger_path,
-        api_url,
-    )
-    if refresh_clicked or new_ledger_path != ledger_path or new_api_url != api_url:
-        snapshot = load_dashboard_snapshot(
-            ledger_path=Path(new_ledger_path),
-            api_base_url=new_api_url,
+    # Honour optional explicit session override (used by AppTest & Connection Settings).
+    custom_url = str(st.session_state.get("ct_custom_api_url", "")).strip()
+    if not custom_url and "ct_api_url" in st.session_state:
+        legacy_override = str(st.session_state.get("ct_api_url", "")).strip()
+        if legacy_override and legacy_override != configured_url:
+            custom_url = legacy_override
+            st.session_state["ct_custom_api_url"] = legacy_override
+
+    if custom_url:
+        norm_custom, err_custom = normalize_api_base_url(custom_url)
+        active_url = norm_custom if err_custom is None and norm_custom is not None else custom_url
+        active_source = "custom"
+        active_config_error = err_custom
+    else:
+        active_url = configured_url
+        active_source = resolved.source
+        active_config_error = None if resolved.is_valid else (resolved.error_message or "Invalid backend API URL.")
+
+    cache_nonce = int(st.session_state.get("ct_cache_nonce", 0))
+
+    if active_config_error is not None:
+        cfg_err = ApiResult(
+            status="INVALID_CONFIG",
+            error_code="INVALID_API_URL",
+            error_message=active_config_error,
         )
+        snapshot = DashboardSnapshot(
+            health=cfg_err,
+            privacy_policy=cfg_err,
+            research=cfg_err,
+            provenance=cfg_err,
+            api_base_url="",
+            api_source=active_source,
+            backend_mode="Invalid configuration",
+            fetched_at_utc="—",
+            warnings=[active_config_error],
+        )
+    else:
+        snapshot = _cached_snapshot(active_url, active_source, cache_nonce)
+
+    page, refresh_clicked, input_custom_url, reset_clicked = _render_sidebar(
+        snapshot,
+        active_url,
+        active_source,
+        configured_url,
+    )
+
+    if reset_clicked:
+        st.session_state["ct_custom_api_url"] = ""
+        st.session_state.pop("ct_api_url", None)
+        _invalidate_api_cache()
+        st.rerun()
+    elif input_custom_url != custom_url:
+        st.session_state["ct_custom_api_url"] = input_custom_url
+        _invalidate_api_cache()
+        st.rerun()
+    elif refresh_clicked:
+        _invalidate_api_cache()
+        st.rerun()
 
     if page == "Overview":
         _render_overview(snapshot)
@@ -1126,7 +1422,7 @@ def main() -> None:
     elif page == "Privacy Center":
         _render_privacy_center(snapshot)
     elif page == "Research Explorer":
-        _render_research_explorer(snapshot, new_api_url)
+        _render_research_explorer(snapshot, cache_nonce)
     elif page == "Provenance Ledger":
         _render_provenance_ledger(snapshot)
 

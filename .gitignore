@@ -4,11 +4,14 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
 
 # Secrets
 *.key
 *.pem
 secrets/
+.streamlit/secrets.toml
 config.local.*
 
 # Clinical dataset - NEVER UPLOAD
