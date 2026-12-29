@@ -1,10 +1,8 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="dashboard/assets/cohortproof_logo_dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="dashboard/assets/cohortproof_logo_light.svg" />
-    <img alt="CohortProof" src="dashboard/assets/cohortproof_logo_light.svg" width="260" />
-  </picture>
+  <img alt="CohortProof" src="dashboard/assets/cohortproof_mark.svg" width="56" />
 </p>
+
+<h1 align="center">CohortProof</h1>
 
 <h3 align="center">Every cohort. Every transformation. Every claim — traceable.</h3>
 
