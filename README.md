@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://youtu.be/X6qUqy-r94k"><img alt="Demo Video" src="https://img.shields.io/badge/Demo_Video-Watch-DC2626?style=flat-square" /></a>
   <a href="https://cohortproof.streamlit.app/"><img alt="Live Dashboard" src="https://img.shields.io/badge/Dashboard-Live_App-0D7C7B?style=flat-square" /></a>
   <a href="https://cohortproof.onrender.com/docs"><img alt="API Docs" src="https://img.shields.io/badge/API_Docs-OpenAPI-0B1220?style=flat-square" /></a>
   <img alt="Python 3.13.5" src="https://img.shields.io/badge/Python-3.13.5-0B1220?style=flat-square" />
@@ -51,6 +52,7 @@
 
 | Surface | URL | Purpose |
 | --- | --- | --- |
+| **Demo Video** | [youtu.be/X6qUqy-r94k](https://youtu.be/X6qUqy-r94k) | Walkthrough of CohortProof pipeline, privacy safeguards, and dashboard |
 | **Research Dashboard** | [cohortproof.streamlit.app](https://cohortproof.streamlit.app/) | Six-page interactive command center backed exclusively by the public API |
 | **Query API** | [cohortproof.onrender.com](https://cohortproof.onrender.com) | Read-only, aggregate-only FastAPI service (`MIN_COHORT_SIZE = 10`) |
 | **OpenAPI Docs** | [cohortproof.onrender.com/docs](https://cohortproof.onrender.com/docs) | Interactive schema explorer for all public endpoints |
